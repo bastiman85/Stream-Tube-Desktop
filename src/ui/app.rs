@@ -941,7 +941,28 @@ impl AppView {
         }));
         subs.push(window.observe_window_visibility({
             let paused_by_us = std::rc::Rc::new(std::cell::RefCell::new(Vec::<WeakEntity<Player>>::new()));
+            let shrunk = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(WeakEntity<Player>, (u32, u32))>::new()));
             move |vis, window, cx| {
+                // Nobody sees the frames of a hidden window (the picture-in-picture window is
+                // separate), but mpv still converts each one: render them tiny meanwhile, which
+                // keeps mpv's frame pacing intact at much less CPU; the size comes back on show
+                if !vis.is_visible() {
+                    let pip = crate::ui::pip::owner(cx);
+                    let mut shrunk = shrunk.borrow_mut();
+                    for player in tab_players(cx) {
+                        if pip.as_ref() == Some(&player) || shrunk.iter().any(|(p, _)| p == &player.downgrade()) { continue; }
+                        if let Some(m) = player.read(cx).mpv() {
+                            shrunk.push((player.downgrade(), m.render_size()));
+                            m.set_render_size(16, 16);
+                        }
+                    }
+                } else {
+                    for (player, (w, h)) in std::mem::take(&mut *shrunk.borrow_mut()) {
+                        if let Some(m) = player.upgrade().and_then(|p| p.read(cx).mpv()) {
+                            m.set_render_size(w, h);
+                        }
+                    }
+                }
                 if !vis.is_visible() {
                     if store::settings_snapshot().background_play || !window_minimized(window) {
                         return;

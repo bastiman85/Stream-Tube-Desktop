@@ -824,6 +824,11 @@ impl Mpv {
         }
     }
 
+    /// The size frames are rendered at (physical pixels).
+    pub fn render_size(&self) -> (u32, u32) {
+        *self.render.target.lock()
+    }
+
     /// Sets the size frames are rendered at (physical pixels).
     pub fn set_render_size(&self, w: u32, h: u32) {
         let mut t = self.render.target.lock();
