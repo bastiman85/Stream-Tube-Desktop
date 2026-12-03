@@ -975,7 +975,7 @@ fn fetch_bytes(url: &str) -> Option<Body> {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(300 * attempt));
         }
-        let Ok(mut r) = agent().get(url).header("User-Agent", crate::api::http::BROWSER_UA).call() else { continue };
+        let Ok(mut r) = agent(url).get(url).header("User-Agent", crate::api::http::BROWSER_UA).call() else { continue };
         if r.status().as_u16() >= 400 {
             continue;
         }
