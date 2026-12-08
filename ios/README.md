@@ -42,9 +42,20 @@ watch page, classic mini player, search), in its dark and light palettes:
   pull down) and keeps playing; tap or swipe up to open it again
 - search with a pasted YouTube link opening the video
 - bottom navigation: Home, Shorts, Subscriptions, You
+- Now Playing on the lock screen and in the Dynamic Island (title, channel,
+  thumbnail, position), and playback goes on with the screen locked or the app
+  in the background (`UIBackgroundModes: audio`)
+
+Written but not verifiable in the simulator (`isPictureInPictureSupported()` is
+false there, and its lock screen shows no transport buttons): Picture in
+Picture that starts by itself when the app leaves while a video plays (watch
+page and mini player), and the lock screen's play/pause, ±10 s and scrubbing.
+
+Silent test runs in the simulator (debug builds):
+`xcrun simctl spawn <device> defaults write io.github.avaneesh-inamdar.StreamTube STMuted -bool true`
 
 ## Not done
 
 Sign-in, Shorts, Subscriptions, You, Settings (placeholders now), comments,
 search suggestions and filters, the ⋮ menu's actions, captions, quality choice,
-Picture in Picture and the lock screen's Now Playing, an unsigned IPA in CI.
+an unsigned IPA in CI. PiP and the lock screen buttons need a test on an iPhone.

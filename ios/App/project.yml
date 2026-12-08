@@ -10,6 +10,16 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: Stream Tube
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # background audio, and what Picture in Picture needs
+        UIBackgroundModes: [audio]
     dependencies:
       - framework: ../build/StreamTubeCore.xcframework
         embed: false
@@ -21,10 +31,4 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging.h
         HEADER_SEARCH_PATHS: $(SRCROOT)/../core/include
         TARGETED_DEVICE_FAMILY: "1,2"
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Stream Tube
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_UIBackgroundModes: audio
         CODE_SIGN_STYLE: Automatic

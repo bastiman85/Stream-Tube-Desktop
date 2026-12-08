@@ -29,6 +29,7 @@ struct RootView: View {
     @EnvironmentObject private var model: PlayerModel
     @State private var tab = Tab.home
     @State private var searching = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -58,6 +59,9 @@ struct RootView: View {
                     .transition(.move(edge: .bottom))
                     .zIndex(1)
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            model.setBackground(phase == .background)
         }
     }
 }

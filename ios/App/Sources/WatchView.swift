@@ -25,13 +25,13 @@ struct WatchView: View {
     }
 
     private var playerArea: some View {
-        ZStack(alignment: .topLeading) {
+        ZStack(alignment: .top) {
             Color.black
             if let error = model.error {
                 Text(error).font(.footnote).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center).padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                VideoPlayer(player: model.player)
+                PlayerController(model: model)
             }
             Button(action: model.collapse) {
                 Image(systemName: "chevron.down")
@@ -217,7 +217,7 @@ struct MiniPlayer: View {
     var body: some View {
         if let video = model.video {
             HStack(spacing: 0) {
-                PlayerSurface(player: model.player)
+                PlayerSurface(model: model)
                     .frame(width: 113.8, height: 64)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.watch?.title ?? video.title).font(.titleSmall).foregroundStyle(Theme.text).lineLimit(1)
