@@ -1,0 +1,30 @@
+# XcodeGen spec for the iOS prototype: `xcodegen` in this folder writes StreamTube.xcodeproj.
+# Build the Rust core first: ../build-core.sh
+name: StreamTube
+options:
+  bundleIdPrefix: io.github.avaneesh-inamdar
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  StreamTube:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - framework: ../build/StreamTubeCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.avaneesh-inamdar.StreamTube
+        PRODUCT_NAME: StreamTube
+        SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/../core/include
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Stream Tube
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UIBackgroundModes: audio
+        CODE_SIGN_STYLE: Automatic

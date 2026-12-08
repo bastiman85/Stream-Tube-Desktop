@@ -1,0 +1,22 @@
+[package]
+name = "streamtube-ios-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not part of the desktop crate: built on its own for the iOS targets.
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+parking_lot = "0.12"
+ureq = { version = "3", features = ["json"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
