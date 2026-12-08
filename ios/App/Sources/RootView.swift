@@ -61,7 +61,7 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            model.setBackground(phase == .background)
+            model.scenePhase(phase)
         }
     }
 }

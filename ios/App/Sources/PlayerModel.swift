@@ -109,20 +109,33 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    /// The app went to (or came back from) the background.
-    func setBackground(_ background: Bool) {
-        guard background else {
+    /// Whether a video played as the app began to leave (`.inactive`), so it can
+    /// go on after iOS paused it with the picture.
+    private var playingWhenLeaving = false
+
+    /// The scene phase changed: as the app leaves, iOS starts the automatic PiP
+    /// (during `.inactive`); once in the background without PiP, the player is taken
+    /// off the views (or iOS pauses it with the hidden picture) and keeps playing.
+    func scenePhase(_ phase: ScenePhase) {
+        log("scene \(phase) playing=\(isPlaying) pip=\(pipActive)")
+        switch phase {
+        case .inactive:
+            if !detached { playingWhenLeaving = isPlaying }
+        case .background:
+            guard !pipActive else { return }
+            detached = true
+            if playingWhenLeaving { player.play() }
+        case .active:
             detached = false
-            return
+        @unknown default:
+            break
         }
-        // iOS starts the automatic PiP as the app leaves; taking the player off the
-        // views before then would stop it, so wait to see whether PiP came up
-        Task {
-            try? await Task.sleep(for: .seconds(1))
-            if !pipActive && UIApplication.shared.applicationState == .background {
-                detached = true
-            }
-        }
+    }
+
+    func log(_ s: String) {
+        #if DEBUG
+        print("[st] \(s)")
+        #endif
     }
 
     func collapse() {
@@ -174,20 +187,21 @@ final class PiPDelegate: NSObject, AVPlayerViewControllerDelegate, AVPictureInPi
 
     init(model: PlayerModel) { self.model = model }
 
-    private func set(_ active: Bool) { MainActor.assumeIsolated { model.pipActive = active } }
+    private func set(_ active: Bool) { MainActor.assumeIsolated { model.log("pip active=\(active)"); model.pipActive = active } }
     private func restore(_ done: @escaping (Bool) -> Void) {
         MainActor.assumeIsolated {
-            model.setBackground(false)
             withAnimation(.spring(duration: 0.3)) { model.expanded = true }
         }
         done(true)
     }
 
     func playerViewControllerWillStartPictureInPicture(_ vc: AVPlayerViewController) { set(true) }
+    func playerViewController(_ vc: AVPlayerViewController, failedToStartPictureInPictureWithError error: Error) { MainActor.assumeIsolated { model.log("pip failed: \(error)") } }
     func playerViewControllerDidStopPictureInPicture(_ vc: AVPlayerViewController) { set(false) }
     func playerViewController(_ vc: AVPlayerViewController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void) { restore(done) }
 
     func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) { set(true) }
+    func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) { MainActor.assumeIsolated { model.log("mini pip failed: \(error)") } }
     func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) { set(false) }
     func pictureInPictureController(_ c: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void) { restore(done) }
 }

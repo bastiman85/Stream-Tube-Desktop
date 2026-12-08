@@ -46,10 +46,16 @@ watch page, classic mini player, search), in its dark and light palettes:
   thumbnail, position), and playback goes on with the screen locked or the app
   in the background (`UIBackgroundModes: audio`)
 
-Written but not verifiable in the simulator (`isPictureInPictureSupported()` is
-false there, and its lock screen shows no transport buttons): Picture in
-Picture that starts by itself when the app leaves while a video plays (watch
-page and mini player), and the lock screen's play/pause, ±10 s and scrubbing.
+Tested on an iPhone 15 Pro: Picture in Picture starts by itself when you leave
+the app while a video plays, its "back to app" button opens the watch page, the
+lock screen shows play/pause and ±10 s, and the video keeps playing (as sound)
+when the phone is locked. The simulator can't show PiP
+(`isPictureInPictureSupported()` is false there) or the lock screen buttons.
+
+Build for a device: `xcodebuild … DEVELOPMENT_TEAM=<team> PRODUCT_BUNDLE_IDENTIFIER=<your id>
+-allowProvisioningUpdates`, then `xcrun devicectl device install app`. Debug
+builds print `[st]` lines (scene phase, PiP) to the console
+(`devicectl device process launch --console`).
 
 Silent test runs in the simulator (debug builds):
 `xcrun simctl spawn <device> defaults write io.github.avaneesh-inamdar.StreamTube STMuted -bool true`
@@ -58,4 +64,4 @@ Silent test runs in the simulator (debug builds):
 
 Sign-in, Shorts, Subscriptions, You, Settings (placeholders now), comments,
 search suggestions and filters, the ⋮ menu's actions, captions, quality choice,
-an unsigned IPA in CI. PiP and the lock screen buttons need a test on an iPhone.
+an unsigned IPA in CI.
