@@ -6,7 +6,9 @@ import SwiftUI
 struct LibraryView: View {
     var openSearch: () -> Void
     @EnvironmentObject private var account: Account
+    @EnvironmentObject private var model: PlayerModel
     @State private var playlists: [Playlist]?
+    @State private var history: [Video]?
     @State private var error: String?
     @State private var showAccount = false
 
@@ -30,9 +32,12 @@ struct LibraryView: View {
             .background(Theme.bg)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Playlist.self) { PlaylistView(playlist: $0) }
+            // what was just watched shows when the tab comes back
+            .onAppear { Task { await loadHistory() } }
         }
         .task(id: account.info?.name) {
             playlists = nil
+            history = nil
             await load()
         }
         .sheet(isPresented: $showAccount) { AccountSheet() }
@@ -41,6 +46,7 @@ struct LibraryView: View {
     @ViewBuilder
     private var signedIn: some View {
         let own = (playlists ?? []).filter { $0.id != "WL" && $0.id != "LL" }
+        historySection
         SectionHeader(title: "Playlists")
         if let error, playlists == nil {
             Text(error).font(.system(size: 14)).foregroundStyle(Theme.text2).padding(.horizontal, 16).padding(.vertical, 12)
@@ -69,8 +75,46 @@ struct LibraryView: View {
             .scrollIndicators(.hidden)
         }
         Spacer().frame(height: 12)
-        LibraryLink(icon: "clock", label: "Watch later", detail: count("WL"), playlist: system("WL", "Watch later"))
-        LibraryLink(icon: "hand.thumbsup", label: "Liked videos", detail: count("LL"), playlist: system("LL", "Liked videos"))
+        LibraryLink(icon: "clock.arrow.circlepath", label: "History", detail: nil) { HistoryView() }
+        LibraryLink(icon: "clock", label: "Watch later", detail: count("WL")) { PlaylistView(playlist: system("WL", "Watch later")) }
+        LibraryLink(icon: "hand.thumbsup", label: "Liked videos", detail: count("LL")) { PlaylistView(playlist: system("LL", "Liked videos")) }
+    }
+
+    /// Android's History section: the last 20 videos in a row, "View all" for the rest.
+    @ViewBuilder
+    private var historySection: some View {
+        SectionHeader(title: "History") {
+            NavigationLink { HistoryView() } label: {
+                Text("View all").font(.labelLarge).foregroundStyle(Theme.link).padding(.horizontal, 8).padding(.vertical, 6)
+            }
+        }
+        if let history, history.isEmpty {
+            Text(UserDefaults.standard.object(forKey: HistoryReporter.settingKey) as? Bool ?? true
+                 ? "Videos you watch will show up here." : "Watch history is paused.")
+                .font(.system(size: 14)).foregroundStyle(Theme.text2).padding(.horizontal, 16).padding(.vertical, 12)
+        } else {
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 10) {
+                    if let history {
+                        ForEach(history.prefix(20)) { v in
+                            Button { model.open(v) } label: { HistoryTile(video: v) }.buttonStyle(.plain)
+                        }
+                    } else {
+                        ForEach(0..<3, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 8).fill(Theme.skeleton).frame(width: 160, height: 90)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .scrollIndicators(.hidden)
+        }
+        Spacer().frame(height: 8)
+    }
+
+    private func loadHistory() async {
+        guard account.signedIn, let token = try? await account.token() else { return }
+        if let feed = try? await Core.history(token) { history = feed.videos }
     }
 
     private func count(_ id: String) -> String? {
@@ -85,11 +129,13 @@ struct LibraryView: View {
     private func load() async {
         guard account.signedIn else { return }
         error = nil
+        async let h: Void = loadHistory()
         do {
             playlists = try await Core.playlists(try await account.token())
         } catch {
             self.error = error.localizedDescription
         }
+        await h
     }
 }
 
@@ -128,27 +174,34 @@ struct AccountHeader: View {
     }
 }
 
-/// `SectionHeader`: a title on the left.
-struct SectionHeader: View {
+/// `SectionHeader`: a title on the left, and an action on the right ("View all").
+struct SectionHeader<Action: View>: View {
     let title: String
+    @ViewBuilder var action: () -> Action
+
     var body: some View {
-        Text(title)
-            .font(.titleLarge)
-            .foregroundStyle(Theme.text)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 16).padding(.trailing, 8).padding(.top, 16).padding(.bottom, 8)
+        HStack {
+            Text(title).font(.titleLarge).foregroundStyle(Theme.text)
+            Spacer()
+            action()
+        }
+        .padding(.leading, 16).padding(.trailing, 8).padding(.top, 16).padding(.bottom, 8)
     }
 }
 
-/// `LibraryLink`: icon, label and a detail on the right, opening a playlist.
-private struct LibraryLink: View {
+extension SectionHeader where Action == EmptyView {
+    init(title: String) { self.init(title: title) { EmptyView() } }
+}
+
+/// `LibraryLink`: icon, label and a detail on the right, opening its page.
+private struct LibraryLink<Destination: View>: View {
     let icon: String
     let label: String
     let detail: String?
-    let playlist: Playlist
+    @ViewBuilder var destination: () -> Destination
 
     var body: some View {
-        NavigationLink(value: playlist) {
+        NavigationLink(destination: destination) {
             HStack(spacing: 24) {
                 Image(systemName: icon).font(.system(size: 20)).frame(width: 24)
                 Text(label).font(.system(size: 16)).frame(maxWidth: .infinity, alignment: .leading)
@@ -159,6 +212,50 @@ private struct LibraryLink: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// A video in the You tab's History row (Android: 160 dp wide, thumbnail, title, channel).
+private struct HistoryTile: View {
+    let video: Video
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Color.clear
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .overlay { AsyncImage(url: URL(string: video.thumbnail)) { $0.resizable().scaledToFill() } placeholder: { Theme.skeleton } }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .bottomTrailing) {
+                    if !video.length.isEmpty {
+                        Text(video.length)
+                            .font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
+                            .padding(6)
+                    }
+                }
+                .padding(.bottom, 4)
+            Text(video.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text).lineLimit(2)
+            Text(video.channel).font(.bodySmall).foregroundStyle(Theme.text2).lineLimit(1)
+        }
+        .frame(width: 160, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// The account's whole watch history, more as you scroll.
+struct HistoryView: View {
+    @EnvironmentObject private var account: Account
+    @StateObject private var list = SignedInList()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            BackTopBar(title: "History")
+            VideoFeed(list: list, empty: "Videos you watch will show up here.")
+        }
+        .background(Theme.bg)
+        .toolbar(.hidden, for: .navigationBar)
+        .task { await list.load(account) { try await Core.history($0) } }
     }
 }
 

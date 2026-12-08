@@ -29,7 +29,55 @@ struct Watch: Decodable {
     let subscribers: String
     let description: String
     let comment_count: String
+    /// the first page of comments, for `Core.comments`
+    let comments_token: String?
     let related: [Video]
+}
+
+/// A comment or reply (ios/core `comments::Comment`).
+struct Comment: Decodable, Identifiable, Hashable {
+    let id: String
+    let author: String
+    let author_avatar: String
+    let text: String
+    let published: String
+    let likes: String
+    let reply_count: String
+    let replies_token: String?
+    let is_creator: Bool
+    let is_pinned: Bool
+    let hearted: Bool
+}
+
+/// A page of comments or replies (ios/core `comments::CommentPage`).
+struct CommentPage: Decodable {
+    let count: String
+    let comments: [Comment]
+    let continuation: String?
+}
+
+/// A playback reported to the watch history (ios/core `tracking::Tracker`), handed back
+/// with each report.
+struct Tracker: Codable {
+    let video_id: String
+    let playback: String
+    let watchtime: String
+    let cpn: String
+    let len: Double
+}
+
+/// One watchtime report (ios/core `tracking::Report`).
+struct TrackReport: Encodable {
+    let cmt: Double
+    let st: Double
+    let playing: Bool
+    let rt: Double
+    let last: Bool
+}
+
+/// The account's rating of a video, as it is sent to YouTube.
+enum Rating: String {
+    case like, dislike, removelike
 }
 
 /// What to play (ios/core `Playback`).
@@ -135,7 +183,50 @@ enum Core {
         }.value
     }
 
+    /// A page of comments or replies: a watch page's `comments_token`, a page's
+    /// `continuation` or a comment's `replies_token`.
+    static func comments(_ token: String) async throws -> CommentPage {
+        try await Task.detached(priority: .userInitiated) { try decode(token.withCString { st_comments($0) }) }.value
+    }
+
     // ---- sign-in and the signed-in account ----
+
+    /// The account's watch history, most recent first.
+    static func history(_ token: String) async throws -> Feed {
+        try await Task.detached(priority: .userInitiated) { try decode(token.withCString { st_history($0) }) }.value
+    }
+
+    /// Starts reporting a playback to the watch history (sends the playback ping).
+    static func trackStart(_ token: String, id: String, position: Double, length: Double) async throws -> Tracker {
+        try await Task.detached(priority: .utility) {
+            try decode(token.withCString { t in id.withCString { st_track_start(t, $0, position, length) } })
+        }.value
+    }
+
+    /// Reports watched time for a playback `trackStart` began.
+    static func trackReport(_ token: String, tracker: Tracker, report: TrackReport) async throws {
+        let t = String(decoding: try JSONEncoder().encode(tracker), as: UTF8.self)
+        let r = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
+        try await Task.detached(priority: .utility) {
+            let raw = token.withCString { a in t.withCString { tt in r.withCString { st_track_report(a, tt, $0) } } }
+            try checkEmpty(raw)
+        }.value
+    }
+
+    /// A `{"ok": null}` reply, or its error.
+    private static func checkEmpty(_ raw: UnsafeMutablePointer<CChar>?) throws {
+        guard let raw else { throw CoreError(message: "No reply from the core") }
+        defer { st_free(raw) }
+        let reply = try JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8)) as? [String: Any]
+        if let error = reply?["error"] as? String { throw CoreError(message: error) }
+    }
+
+    /// Likes, dislikes or clears the account's rating of a video.
+    static func rate(_ token: String, id: String, _ rating: Rating) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try checkEmpty(token.withCString { t in id.withCString { i in rating.rawValue.withCString { st_rate(t, i, $0) } } })
+        }.value
+    }
 
     static func loginStart() async throws -> DeviceCode {
         try await Task.detached(priority: .userInitiated) { try decode(st_login_start()) }.value

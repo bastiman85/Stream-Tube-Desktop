@@ -17,6 +17,7 @@ struct StreamTubeApp: App {
                 .environmentObject(model)
                 .environmentObject(account)
                 .tint(Theme.accent)
+                .onAppear { model.attach(account) }
         }
     }
 }

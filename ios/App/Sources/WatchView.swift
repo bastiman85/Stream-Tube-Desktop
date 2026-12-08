@@ -6,19 +6,30 @@ import SwiftUI
 struct WatchView: View {
     @EnvironmentObject private var model: PlayerModel
     @State private var showDescription = false
+    @State private var comments: CommentsTarget?
     @State private var drag: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
             Color.black.frame(height: 0).background(Color.black.ignoresSafeArea(edges: .top))
             playerArea
-            ScrollView {
-                if let video = model.video {
-                    details(video)
+            ZStack {
+                ScrollView {
+                    if let video = model.video {
+                        details(video)
+                    }
+                }
+                .scrollIndicators(.hidden)
+                // Android's comments panel: over the page under the player, which goes on playing
+                if let comments {
+                    CommentsPanel(target: comments) { withAnimation(.easeOut(duration: 0.2)) { self.comments = nil } }
+                        .id(comments.id)
+                        .transition(.move(edge: .bottom))
                 }
             }
-            .scrollIndicators(.hidden)
+            .clipped()
         }
+        .onChange(of: model.video?.id) { comments = nil }
         .background(Theme.bg)
         .offset(y: max(drag, 0))
         .sheet(isPresented: $showDescription) { DescriptionSheet(watch: model.watch, video: model.video) }
@@ -27,21 +38,14 @@ struct WatchView: View {
     private var playerArea: some View {
         ZStack(alignment: .top) {
             Color.black
-            if let error = model.error {
-                Text(error).font(.footnote).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center).padding()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                PlayerController(model: model)
-            }
-            Button(action: model.collapse) {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .shadow(radius: 3)
+            // in fullscreen the picture and controls are RootView's
+            if !model.fullscreen {
+                PlayerSurface(model: model, fill: model.zoom)
+                PlayerControls(model: model, fullscreen: false, onCollapse: model.collapse)
             }
         }
         .aspectRatio(16 / 9, contentMode: .fit)
+        .zIndex(1)
         // pull the page down to shrink it to the mini player
         .simultaneousGesture(
             DragGesture(minimumDistance: 20)
@@ -122,6 +126,12 @@ struct WatchView: View {
                 }
                 .padding(12)
                 .background(Theme.chip, in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(RoundedRectangle(cornerRadius: 12))
+                .onTapGesture {
+                    withAnimation(.easeOut(duration: 0.25)) {
+                        comments = CommentsTarget(id: video.id, token: w?.comments_token, count: count)
+                    }
+                }
                 .padding(.horizontal, 12).padding(.vertical, 8)
             }
 

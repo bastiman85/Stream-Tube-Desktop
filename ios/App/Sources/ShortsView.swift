@@ -9,12 +9,17 @@ import SwiftUI
 struct ShortsView: View {
     var openSearch: () -> Void
     @EnvironmentObject private var model: PlayerModel
+    @EnvironmentObject private var account: Account
     @Environment(\.scenePhase) private var scenePhase
     @State private var items: [Video] = []
     @State private var continuation: String?
     @State private var current: String?
     @State private var error: String?
     @State private var loadingMore = false
+    /// what the user rated here; YouTube doesn't say how the account rated a video
+    @State private var ratings: [String: Rating] = [:]
+    @State private var comments: CommentsTarget?
+    @State private var toast: String?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -42,17 +47,61 @@ struct ShortsView: View {
             }
             .padding(4)
             .shadow(color: .black.opacity(0.5), radius: 3)
+            if let toast {
+                Text(toast)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.chipSelectedText)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Theme.chipSelected, in: Capsule())
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 96)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
         }
         .background(Color.black.ignoresSafeArea(edges: .top))
         .onAppear { model.player.pause() }
         .task { if items.isEmpty { await loadFirst() } }
+        .task(id: toast) {
+            guard toast != nil else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            withAnimation { toast = nil }
+        }
+        .sheet(item: $comments) { target in
+            CommentsPanel(target: target)
+                .presentationDetents([.fraction(0.72), .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Theme.bg)
+        }
+    }
+
+    /// Like, dislike or take it back: on the account (signed in only), shown at once and
+    /// undone if YouTube refuses.
+    private func rate(_ id: String, _ to: Rating) {
+        guard account.signedIn else {
+            withAnimation { toast = "Sign in to rate videos" }
+            return
+        }
+        let before = ratings[id]
+        ratings[id] = to == .removelike ? nil : to
+        Task {
+            do {
+                try await Core.rate(try await account.token(), id: id, to)
+            } catch {
+                ratings[id] = before
+                withAnimation { toast = error.localizedDescription }
+            }
+        }
     }
 
     private var pager: some View {
         ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, v in
-                    ShortPage(video: v, active: isActive(v), near: isNear(i))
+                    ShortPage(
+                        video: v, active: isActive(v), near: isNear(i), rating: ratings[v.id],
+                        onRate: { rate(v.id, $0) }, onComments: { comments = $0 }
+                    )
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(v.id)
                 }
@@ -105,11 +154,14 @@ struct ShortsView: View {
 }
 
 /// One Short: its picture, the cover until it plays, the channel and title over the
-/// bottom, Share on the right. Tap to pause or play.
+/// bottom, the action rail on the right (Like, Dislike, Comments, Share). Tap to pause or play.
 private struct ShortPage: View {
     let video: Video
     let active: Bool
     let near: Bool
+    let rating: Rating?
+    let onRate: (Rating) -> Void
+    let onComments: (CommentsTarget) -> Void
     @StateObject private var short = ShortPlayer()
     @State private var tapIcon: String?
 
@@ -172,18 +224,30 @@ private struct ShortPage: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 14).padding(.bottom, 24)
-            ShareLink(item: URL(string: "https://youtube.com/shorts/\(video.id)")!) {
-                VStack(spacing: 4) {
-                    Image(systemName: "arrowshape.turn.up.right.fill").font(.system(size: 26))
-                    Text("Share").font(.system(size: 12, weight: .medium))
-                }
-                .foregroundStyle(.white)
-                .frame(width: 56)
-            }
-            .padding(.trailing, 8).padding(.bottom, 28)
+            rail.padding(.trailing, 8).padding(.bottom, 28)
         }
         .frame(maxHeight: .infinity, alignment: .bottom)
         .shadow(color: .black.opacity(0.4), radius: 2)
+    }
+
+    /// Android's right action rail: round buttons with a label under each.
+    private var rail: some View {
+        VStack(spacing: 12) {
+            let liked = rating == .like, disliked = rating == .dislike
+            Button { onRate(liked ? .removelike : .like) } label: {
+                RailButton(icon: "hand.thumbsup.fill", label: short.likes.isEmpty ? "Like" : short.likes, active: liked)
+            }
+            Button { onRate(disliked ? .removelike : .dislike) } label: {
+                RailButton(icon: "hand.thumbsdown.fill", label: "Dislike", active: disliked)
+            }
+            Button { onComments(CommentsTarget(id: video.id, token: short.commentsToken, count: short.commentCount)) } label: {
+                RailButton(icon: "text.bubble.fill", label: short.commentCount.isEmpty ? "Comments" : short.commentCount)
+            }
+            ShareLink(item: URL(string: "https://youtube.com/shorts/\(video.id)")!) {
+                RailButton(icon: "arrowshape.turn.up.right.fill", label: "Share")
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func toggle() {
@@ -207,6 +271,10 @@ final class ShortPlayer: ObservableObject {
     @Published private(set) var title = ""
     @Published private(set) var channel = ""
     @Published private(set) var avatar = ""
+    /// "20K", from the watch page
+    @Published private(set) var likes = ""
+    @Published private(set) var commentCount = ""
+    private(set) var commentsToken: String?
     /// the first frames played: the cover can go
     @Published private(set) var started = false
     @Published private(set) var playing = false
@@ -265,6 +333,9 @@ final class ShortPlayer: ObservableObject {
             }
             if let w = await details, !Task.isCancelled {
                 avatar = w.avatar
+                likes = w.likes
+                commentCount = w.comment_count
+                commentsToken = w.comments_token
                 if channel.isEmpty { channel = w.channel }
             }
         }
@@ -286,6 +357,37 @@ final class ShortPlayer: ObservableObject {
     func pause() {
         wantsPlay = false
         player.pause()
+    }
+}
+
+/// Android's `RailButton`: a 40 pt circle (white with a black icon when on), the label
+/// under it; it pops when turned on.
+private struct RailButton: View {
+    let icon: String
+    let label: String
+    var active = false
+    @State private var pop = 1.0
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Image(systemName: icon)
+                .font(.system(size: 20))
+                .foregroundStyle(active ? .black : .white)
+                .frame(width: 40, height: 40)
+                .background(active ? Color.white : Color.black.opacity(0.3), in: Circle())
+                .scaleEffect(pop)
+            if !label.isEmpty {
+                Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(.white).lineLimit(1)
+            }
+        }
+        .frame(minWidth: 48)
+        .padding(3)
+        .contentShape(Rectangle())
+        .onChange(of: active) { _, on in
+            guard on else { return }
+            withAnimation(.easeOut(duration: 0.11)) { pop = 1.25 }
+            withAnimation(.spring(duration: 0.35, bounce: 0.5).delay(0.11)) { pop = 1 }
+        }
     }
 }
 

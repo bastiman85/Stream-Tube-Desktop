@@ -3,7 +3,7 @@
 A SwiftUI app on top of a small Rust core. It searches YouTube and plays a
 video with AVPlayer from the HLS manifest that YouTube's Apple clients get.
 
-- `core/`: the Rust core (`staticlib`). Search, the Shorts feed, and the player request
+- `core/`: the Rust core (`staticlib`). Search, the Shorts feed, comments (`core/src/comments.rs`), and the player request
   with the visionOS client and then the iOS one, as the desktop app's `src/api/streams.rs`
   does. `core/src/account.rs` is the desktop app's `auth.rs`, trimmed: the TV device-code
   sign-in and the signed-in account's home and subscriptions feeds and playlists. The core
@@ -50,9 +50,27 @@ watch page, classic mini player, search), in its dark and light palettes:
   Settings or the You tab, the code shown big, a button that opens youtube.com/activate
   with it filled in, and polling until it is approved; signed in, Home's "All" is the
   account's home feed, Subscriptions its subscriptions feed, and You its playlists
-  (Watch later, Liked videos and its own), each opening a list of its videos
+  (Watch later, Liked videos and its own), each opening a list of its videos; the TV
+  feeds carry no channel pictures, so the core looks each channel's up once (by id, or
+  by name when a card has no id) and keeps them while the app runs
 - Shorts: a vertical pager, each Short on its own looped player, playing only while on
-  screen (the main player pauses), more loaded as the end nears
+  screen (the main player pauses), more loaded as the end nears; Android's action rail
+  on the right: Like with the count and Dislike (on the account, signed in), Comments
+  with the count, Share
+- comments in a panel over the Short, and under the player on the watch page: more as
+  you scroll, replies a tap away (reading only: no reactions or replying yet)
+- the player is the Android app's (`PlayerControls.kt`, `Seekbar.kt`,
+  `PlayerSettingsSheet.kt`), drawn over an `AVPlayerLayer`: tap to show or hide (hidden
+  after 3 s while playing), double tap left or right to seek 10 s (more taps add more),
+  hold for 2x, previous / play / next, the seek bar on the video's edge with the scrub
+  time, autoplay switch, captions, and a settings sheet with quality (the HLS variants),
+  speed, captions, loop, zoom to fill and a sleep timer; fullscreen turns the phone
+  sideways (or turn it yourself), upright leaves it
+- You: a History row (Android's) and a History page with the account's watch history;
+  signed in, what you watch is reported to it the way the desktop app does with its TV
+  sign-in (a playback ping, then watchtime pings), unless "Save watch history" is off
+- when YouTube bot-checks this network over one IP family, the core switches to the
+  other for the rest of the run (the desktop app's fix)
 - Now Playing on the lock screen and in the Dynamic Island (title, channel,
   thumbnail, position), and playback goes on with the screen locked or the app
   in the background (`UIBackgroundModes: audio`)

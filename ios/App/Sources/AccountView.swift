@@ -224,6 +224,7 @@ struct AccountSheet: View {
 struct SettingsSheet: View {
     @EnvironmentObject private var account: Account
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(HistoryReporter.settingKey) private var saveHistory = true
 
     var body: some View {
         NavigationStack {
@@ -251,6 +252,16 @@ struct SettingsSheet: View {
                         .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("settingsAccount")
+                    Text("History & privacy").font(.labelLarge).foregroundStyle(Theme.link).padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 4)
+                    Toggle(isOn: $saveHistory) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Save watch history").font(.system(size: 16)).foregroundStyle(Theme.text)
+                            Text("Signed in, what you watch goes to your YouTube history")
+                                .font(.bodySmall).foregroundStyle(Theme.text2)
+                        }
+                    }
+                    .tint(Theme.accent)
+                    .padding(.horizontal, 20).padding(.vertical, 12)
                     Text("Other settings aren't in the prototype yet.")
                         .font(.bodySmall).foregroundStyle(Theme.text2).padding(20)
                 }

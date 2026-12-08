@@ -10,6 +10,8 @@
 //! `auth.rs`); the core keeps no state on disk, so those calls take the access token.
 
 mod account;
+mod comments;
+mod tracking;
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
@@ -50,6 +52,8 @@ pub struct Watch {
     pub subscribers: String,
     pub description: String,
     pub comment_count: String,
+    /// the first page of comments, for `comments::comments`
+    pub comments_token: Option<String>,
     pub related: Vec<Video>,
 }
 
@@ -63,13 +67,22 @@ pub struct Playback {
     pub hls_url: String,
 }
 
+/// Which IP family the core talks over: 0 any, 1 IPv4 only, 2 IPv6 only. YouTube can
+/// bot-check a network over one family and not the other (and it changes from day to
+/// day), so a bot check switches families for the rest of the run, as the desktop app's
+/// `http::switch_family` does.
+static FAMILY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 fn agent() -> &'static ureq::Agent {
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| {
+    use ureq::config::IpFamily;
+    static AGENTS: [std::sync::OnceLock<ureq::Agent>; 3] = [const { std::sync::OnceLock::new() }; 3];
+    let i = FAMILY.load(std::sync::atomic::Ordering::Relaxed).min(2) as usize;
+    AGENTS[i].get_or_init(|| {
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
             .user_agent(BROWSER_UA)
+            .ip_family([IpFamily::Any, IpFamily::Ipv4Only, IpFamily::Ipv6Only][i])
             .build()
             .into()
     })
@@ -375,11 +388,83 @@ pub fn watch(video_id: &str) -> Result<Watch> {
     if let Some(cnt) = find(&results, "commentsEntryPointHeaderRenderer") {
         w.comment_count = text(cnt.get("commentCount"));
     }
+    if w.comment_count.is_empty() {
+        // Shorts: only the comments panel's header has the count
+        w.comment_count = r
+            .get("engagementPanels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.get("engagementPanelSectionListRenderer"))
+            .find(|p| p.get("panelIdentifier").and_then(Value::as_str) == Some("engagement-panel-comments-section"))
+            .map(|p| text(p.pointer("/header/engagementPanelTitleHeaderRenderer/contextualInfo")))
+            .unwrap_or_default();
+    }
+    w.comments_token = comments_token(&results);
     if let Some(sr) = results.pointer("/secondaryResults") {
         collect_videos(sr, &mut w.related);
     }
     w.related.retain(|v| v.id != video_id);
     Ok(w)
+}
+
+/// Where the watch page's comments start: the `comment-item-section`'s continuation
+/// (the desktop app's `innertube::watch_next`).
+fn comments_token(results: &Value) -> Option<String> {
+    let mut sections = Vec::new();
+    find_all(results, "itemSectionRenderer", &mut sections);
+    sections
+        .into_iter()
+        .find(|s| s.get("sectionIdentifier").and_then(Value::as_str) == Some("comment-item-section"))
+        .and_then(|s| s.get("contents"))
+        .and_then(continuation)
+}
+
+/// Channel avatars come as 900×900 but are drawn at 24–48 pt: ask for 240 px
+/// (the desktop app's `json::limit_avatar`).
+fn limit_avatar(u: &str) -> String {
+    if !(u.contains("yt3.ggpht.com") || u.contains("yt3.googleusercontent.com")) {
+        return u.to_string();
+    }
+    // "...=s900-c-k-c0x00ffffff-no-rj" -> "...=s240-c-k-c0x00ffffff-no-rj"
+    if let Some(i) = u.rfind("=s") {
+        let rest = &u[i + 2..];
+        let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits > 0 && rest[..digits].parse::<u32>().map(|n| n > 240).unwrap_or(false) {
+            return format!("{}=s240{}", &u[..i], &rest[digits..]);
+        }
+    }
+    u.to_string()
+}
+
+/// Just a channel's avatar, for feeds whose cards have none (the desktop app's
+/// `innertube::channel_avatar`).
+pub(crate) fn channel_avatar(channel_id: &str) -> Result<Option<String>> {
+    let r = web_call("browse", json!({ "browseId": channel_id }))?;
+    let a = best_thumb(r.pointer("/metadata/channelMetadataRenderer/avatar"));
+    let a = if a.is_empty() {
+        best_thumb(r.pointer("/header/pageHeaderRenderer/content/pageHeaderViewModel/image/decoratedAvatarViewModel/avatar/avatarViewModel/image"))
+    } else {
+        a
+    };
+    Ok(Some(a).filter(|a| !a.is_empty()).map(|a| limit_avatar(&a)))
+}
+
+/// A channel found by its exact display name: (channel id, avatar) (the desktop app's
+/// `innertube::channel_by_name`).
+pub(crate) fn channel_by_name(name: &str) -> Result<Option<(String, String)>> {
+    // the search's "Channels" filter
+    let r = web_call("search", json!({ "query": name, "params": "EgIQAg%3D%3D" }))?;
+    let mut found = Vec::new();
+    find_all(&r, "channelRenderer", &mut found);
+    let want = name.trim().to_lowercase();
+    Ok(found.into_iter().find_map(|c| {
+        if text(c.get("title")).trim().to_lowercase() != want {
+            return None;
+        }
+        let id = c.get("channelId")?.as_str()?.to_string();
+        Some((id, limit_avatar(&best_thumb(c.get("thumbnail")))))
+    }))
 }
 
 /// A Short as the feed gives it: only its id (title and channel come with `playback`).
@@ -578,8 +663,25 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<Playback> {
 /// What AVPlayer plays for a video: an HLS master playlist, from the visionOS
 /// client and else the iOS one (the desktop app's default order).
 pub fn playback(video_id: &str) -> Result<Playback> {
-    hls_client(video_id, visionos())
-        .or_else(|e| hls_client(video_id, ios()).map_err(|e2| anyhow!("{e}\n{e2}")))
+    let first = |id: &str| hls_client(id, visionos()).or_else(|e| hls_client(id, ios()).map_err(|e2| anyhow!("{e}\n{e2}")));
+    let err = match first(video_id) {
+        Ok(p) => return Ok(p),
+        Err(e) => e,
+    };
+    if !err.to_string().contains("not a bot") {
+        return Err(err);
+    }
+    // bot-checked: try the other IP families, and keep the one that works
+    use std::sync::atomic::Ordering::Relaxed;
+    let was = FAMILY.load(Relaxed);
+    for family in [1u8, 2].into_iter().filter(|f| *f != was) {
+        FAMILY.store(family, Relaxed);
+        if let Ok(p) = first(video_id) {
+            return Ok(p);
+        }
+    }
+    FAMILY.store(was, Relaxed);
+    Err(err)
 }
 
 // ---- C interface for Swift ----
@@ -680,6 +782,44 @@ pub extern "C" fn st_playlist(access_token: *const c_char, playlist_id: *const c
     respond(arg(access_token).and_then(|a| arg(playlist_id).and_then(|id| account::playlist(&a, &id))))
 }
 
+/// A page of comments or replies: `{"ok": CommentPage}`; `token` is the watch page's
+/// `comments_token`, a page's `continuation` or a comment's `replies_token`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_comments(token: *const c_char) -> *mut c_char {
+    respond(arg(token).and_then(|t| comments::comments(&t)))
+}
+
+/// Likes, dislikes or clears the rating of a video for the account: `{"ok": null}`;
+/// `kind` is "like", "dislike" or "removelike".
+#[unsafe(no_mangle)]
+pub extern "C" fn st_rate(access_token: *const c_char, video_id: *const c_char, kind: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(video_id).and_then(|id| arg(kind).and_then(|k| account::rate(&a, &id, &k)))))
+}
+
+/// The account's watch history, most recent first: `{"ok": Feed}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_history(access_token: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|t| account::history(&t)))
+}
+
+/// Starts reporting a playback to the account's watch history: `{"ok": Tracker}`, kept
+/// by the app for `st_track_report`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_track_start(access_token: *const c_char, video_id: *const c_char, position: f64, len: f64) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(video_id).and_then(|id| tracking::start(&a, &id, position, len))))
+}
+
+/// Reports watched time: `tracker` is the JSON `st_track_start` gave, `report` a JSON
+/// `{"cmt", "st", "playing", "rt", "last"}`. `{"ok": null}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_track_report(access_token: *const c_char, tracker: *const c_char, report: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| {
+        let t: tracking::Tracker = serde_json::from_str(&arg(tracker)?)?;
+        let r: tracking::Report = serde_json::from_str(&arg(report)?)?;
+        tracking::report(&a, &t, &r)
+    }))
+}
+
 /// Frees a string returned by the functions above.
 #[unsafe(no_mangle)]
 pub extern "C" fn st_free(s: *mut c_char) {
@@ -760,6 +900,38 @@ mod tests {
         let p = playback(&first.videos[0].id).unwrap();
         assert!(p.hls_url.starts_with("https://"), "{p:?}");
         println!("Short {}: {} / {} ({} s)", p.id, p.title, p.channel, p.seconds);
+    }
+
+    #[test]
+    #[ignore = "live network"]
+    fn live_comments_and_channel_lookups() {
+        // a Short's watch page has its comments too
+        let first = shorts_feed(None).unwrap();
+        let w = watch(&first.videos[0].id).unwrap();
+        println!("Short {}: {} likes, {} comments", first.videos[0].id, w.likes, w.comment_count);
+        assert!(w.comments_token.is_some() && !w.comment_count.is_empty() && !w.likes.is_empty(), "{w:?}");
+        let w = watch("aqz-KE-bpKQ").unwrap();
+        let page = comments::comments(w.comments_token.as_deref().expect("comments token")).unwrap();
+        assert!(page.comments.len() >= 5, "{page:?}");
+        // an author can come without a name (only the picture), so only most have one
+        assert!(page.comments.iter().all(|c| !c.text.is_empty() && !c.author_avatar.is_empty()), "{page:?}");
+        assert!(page.comments.iter().filter(|c| !c.author.is_empty()).count() * 2 > page.comments.len(), "{page:?}");
+        assert!(page.continuation.is_some() && !page.count.is_empty(), "{page:?}");
+        let more = comments::comments(page.continuation.as_deref().unwrap()).unwrap();
+        assert!(!more.comments.is_empty());
+        let with_replies = page.comments.iter().chain(&more.comments).find(|c| c.replies_token.is_some()).expect("a comment with replies");
+        let replies = comments::comments(with_replies.replies_token.as_deref().unwrap()).unwrap();
+        assert!(!replies.comments.is_empty(), "{replies:?}");
+        println!("{} comments; first: {:?}; {} replies to {}", page.count, page.comments[0], replies.comments.len(), with_replies.author);
+
+        let a = channel_avatar(&w.channel_id).unwrap().expect("avatar");
+        assert!(a.starts_with("https://") && !a.contains("=s900"), "{a}");
+        // a name can belong to several channels ("Blender" finds another one first): only
+        // that one is found
+        let (id, by_name) = channel_by_name(&w.channel).unwrap().expect("channel by name");
+        assert!(id.starts_with("UC"), "{id}");
+        assert!(by_name.starts_with("https://"), "{by_name}");
+        println!("{} ({id}): {a} / {by_name}", w.channel);
     }
 
     #[test]

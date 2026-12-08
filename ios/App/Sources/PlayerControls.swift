@@ -1,0 +1,629 @@
+import AVFoundation
+import SwiftUI
+
+/// The see-through dark circle behind each control, as in YouTube's 2025 player.
+private let controlBg = Color.black.opacity(0.4)
+
+/// Everything drawn over the video (Android `ui/screens/watch/PlayerControls.kt`): the
+/// controls shade, double-tap seeking, hold for 2x, the seek bar with the scrub time,
+/// the settings sheet, and the error overlay.
+struct PlayerControls: View {
+    @ObservedObject var model: PlayerModel
+    let fullscreen: Bool
+    var onCollapse: () -> Void = {}
+
+    private enum Side { case back, forward }
+
+    @State private var visible = true
+    /// bumped on every interaction, restarting the auto-hide
+    @State private var interaction = 0
+    @State private var scrub: Double?
+    @State private var seekSide: Side?
+    @State private var seekAmount = 0
+    @State private var seekTick = 0
+    @State private var holding = false
+    @State private var toast: String?
+    @State private var showSettings = false
+    // taps: a single tap waits to see whether a second one follows
+    @State private var lastTap = Date.distantPast
+    @State private var lastTapX: CGFloat = 0
+    @State private var pendingTap: Task<Void, Never>?
+    @State private var pressTask: Task<Void, Never>?
+    @State private var pressed = false
+
+    /// Android's defaults: `doubleTapSeekSec`, `controlsTimeoutSec`
+    private let step = 10
+    private let timeout: Double = 3
+    private let doubleTap: Double = 0.3
+
+    var body: some View {
+        GeometryReader { g in
+            ZStack {
+                gestureLayer(width: g.size.width)
+                // double-tap seek feedback
+                if seekSide == .back {
+                    SeekRipple(seconds: seekAmount, forward: false)
+                        .frame(width: g.size.width * 0.4).frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity).allowsHitTesting(false)
+                }
+                if seekSide == .forward {
+                    SeekRipple(seconds: seekAmount, forward: true)
+                        .frame(width: g.size.width * 0.4).frame(maxWidth: .infinity, alignment: .trailing)
+                        .transition(.opacity).allowsHitTesting(false)
+                }
+                if holding {
+                    Pill {
+                        Text("2x").font(.system(size: 14, weight: .semibold))
+                        Image(systemName: "forward.fill").font(.system(size: 14))
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, 14)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .allowsHitTesting(false)
+                }
+                // always in the tree, faded: a removal transition here could linger on
+                // screen after `visible` went false (the player redraws four times a second)
+                controls(g.size)
+                    .opacity(visible || scrub != nil ? 1 : 0)
+                    .allowsHitTesting(visible || scrub != nil)
+                if !fullscreen && !(model.video?.is_live ?? false) {
+                    Seekbar(model: model, showThumb: visible || scrub != nil, scrub: $scrub, onInteract: { interaction += 1 })
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .offset(y: 11)
+                }
+                if let scrub {
+                    scrubTime(scrub, width: g.size.width)
+                }
+                if let toast {
+                    Pill { Text(toast).font(.system(size: 13, weight: .medium)) }
+                        .frame(maxHeight: .infinity, alignment: .top).padding(.top, 56)
+                        .transition(.opacity).allowsHitTesting(false)
+                }
+                if let error = model.error {
+                    VStack(spacing: 12) {
+                        Text(error).font(.system(size: 14)).foregroundStyle(.white).multilineTextAlignment(.center)
+                        Button("Retry") { model.retry() }.font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.black.opacity(0.85))
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: visible)
+            .animation(.easeOut(duration: 0.15), value: seekSide)
+            .animation(.easeOut(duration: 0.15), value: holding)
+        }
+        // auto-hide while playing
+        .task(id: "\(visible)-\(interaction)-\(model.isPlaying)-\(scrub == nil)") {
+            guard visible, model.isPlaying, scrub == nil else { return }
+            try? await Task.sleep(for: .seconds(timeout))
+            if !Task.isCancelled { visible = false }
+        }
+        .task(id: seekTick) {
+            guard seekSide != nil else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            if !Task.isCancelled { seekSide = nil; seekAmount = 0 }
+        }
+        .task(id: toast) {
+            guard toast != nil else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { toast = nil }
+        }
+        .sheet(isPresented: $showSettings) {
+            PlayerSettingsSheet(model: model)
+                .presentationDetents(fullscreen ? [.large] : [.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    // MARK: gestures
+
+    /// YouTube's taps (Android's gesture layer): one tap shows or hides the controls; a
+    /// double tap on the left or right 40 % seeks; while that seek shows, each further
+    /// tap on the same side seeks again at once; a double tap in the middle plays or
+    /// pauses; holding plays at 2x until the finger lifts.
+    private func gestureLayer(width: CGFloat) -> some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { v in
+                        guard !pressed else {
+                            // moved away: no hold, no tap
+                            if hypot(v.translation.width, v.translation.height) > 12 { pressTask?.cancel() }
+                            return
+                        }
+                        pressed = true
+                        pressTask = Task {
+                            try? await Task.sleep(for: .milliseconds(500))
+                            guard !Task.isCancelled, model.isPlaying, !(model.video?.is_live ?? false) else { return }
+                            pendingTap?.cancel()
+                            holding = true
+                            visible = false
+                            model.holdSpeed(true)
+                        }
+                    }
+                    .onEnded { v in
+                        pressed = false
+                        pressTask?.cancel()
+                        if holding {
+                            holding = false
+                            model.holdSpeed(false)
+                            return
+                        }
+                        guard hypot(v.translation.width, v.translation.height) < 12 else { return }
+                        tap(at: v.location.x, width: width)
+                    }
+            )
+    }
+
+    private func tap(at x: CGFloat, width: CGFloat) {
+        let side: Side? = x < width * 0.4 ? .back : x > width * 0.6 ? .forward : nil
+        let now = Date()
+        let quick = now.timeIntervalSince(lastTap) < doubleTap + 0.1 && abs(x - lastTapX) < 144
+        if let active = seekSide, side == active {
+            pendingTap?.cancel()
+            seek(active)
+            seekAmount += step
+            seekTick += 1
+        } else if quick, pendingTap != nil {
+            pendingTap?.cancel()
+            pendingTap = nil
+            if let side {
+                seek(side)
+                seekSide = side
+                seekAmount = step
+                seekTick += 1
+                visible = false
+            } else {
+                model.togglePlay()
+                visible = true
+                interaction += 1
+            }
+        } else {
+            seekSide = nil
+            // a tap still waiting (far from this one) counts once with it
+            pendingTap?.cancel()
+            pendingTap = Task {
+                try? await Task.sleep(for: .seconds(doubleTap))
+                guard !Task.isCancelled else { return }
+                pendingTap = nil
+                visible.toggle()
+                interaction += 1
+            }
+        }
+        lastTap = now
+        lastTapX = x
+    }
+
+    private func seek(_ side: Side) {
+        model.skip(side == .back ? -Double(step) : Double(step))
+    }
+
+    // MARK: controls
+
+    private func controls(_ size: CGSize) -> some View {
+        ZStack {
+            Color.black.opacity(0.32).allowsHitTesting(false)
+            VStack(spacing: 0) {
+                topRow
+                Spacer(minLength: 0)
+                bottomRow
+            }
+            .padding(fullscreen ? EdgeInsets(top: 12, leading: 12, bottom: 0, trailing: 12) : EdgeInsets())
+            centerRow
+        }
+    }
+
+    private var topRow: some View {
+        HStack(spacing: 4) {
+            CircleButton(icon: "chevron.down", size: 40) {
+                if fullscreen { model.setFullscreen(false) } else { onCollapse() }
+            }
+            .padding(6)
+            if fullscreen {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(model.watch?.title ?? model.video?.title ?? "").font(.titleMedium).foregroundStyle(.white).lineLimit(1)
+                    Text(model.watch?.channel ?? model.video?.channel ?? "").font(.bodySmall).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer()
+            }
+            // autoplay, captions and settings: the top-right of YouTube's player, on one pill
+            HStack(spacing: 0) {
+                if !(model.video?.is_live ?? false) {
+                    AutoplaySwitch(on: model.autoplay) {
+                        model.autoplay.toggle()
+                        interaction += 1
+                        toast = model.autoplay ? "Autoplay is on" : "Autoplay is off"
+                    }
+                    .padding(.horizontal, 6)
+                }
+                Button {
+                    interaction += 1
+                    if model.captions.isEmpty {
+                        toast = "Captions aren't available for this video"
+                    } else if model.caption != nil {
+                        model.setCaption(nil)
+                    } else {
+                        let lang = Locale.current.language.languageCode?.identifier ?? "en"
+                        model.setCaption(model.captions.first { $0.extendedLanguageTag?.hasPrefix(lang) == true } ?? model.captions.first)
+                    }
+                } label: {
+                    Image(systemName: model.caption != nil ? "captions.bubble.fill" : "captions.bubble")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.white.opacity(model.captions.isEmpty ? 0.5 : 1))
+                        .frame(width: 40, height: 40)
+                }
+                Button { interaction += 1; showSettings = true } label: {
+                    Image(systemName: "gearshape.fill").font(.system(size: 18)).foregroundStyle(.white).frame(width: 40, height: 40)
+                }
+            }
+            .padding(.horizontal, 2)
+            .frame(height: 40)
+            .background(controlBg, in: Capsule())
+            .padding(.trailing, 6)
+        }
+        .padding(.horizontal, 4).padding(.vertical, 2)
+    }
+
+    private var centerRow: some View {
+        HStack(spacing: fullscreen ? 56 : 36) {
+            CircleButton(icon: "backward.end.fill", size: 52, enabled: model.hasPrevious) { model.previous(); interaction += 1 }
+            ZStack {
+                if model.buffering && !model.isPlaying || model.buffering && model.position == 0 {
+                    ProgressView().tint(.white).controlSize(.large).frame(width: 68, height: 68)
+                } else {
+                    Button { model.togglePlay(); interaction += 1 } label: {
+                        Image(systemName: model.ended ? "arrow.counterclockwise" : model.isPlaying && !model.buffering ? "pause.fill" : "play.fill")
+                            .font(.system(size: 30, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 68, height: 68)
+                            .background(controlBg, in: Circle())
+                    }
+                    .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+                }
+            }
+            CircleButton(icon: "forward.end.fill", size: 52, enabled: model.hasNext) { model.next(); interaction += 1 }
+        }
+    }
+
+    private var bottomRow: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if model.video?.is_live ?? false {
+                    Text("LIVE").font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Theme.live, in: RoundedRectangle(cornerRadius: 4))
+                } else {
+                    Text(Self.time(scrub ?? model.position) + " / " + Self.time(model.duration))
+                        .font(.system(size: 13, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(controlBg, in: Capsule())
+                }
+                Spacer()
+                CircleButton(icon: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", size: 40) {
+                    interaction += 1
+                    model.setFullscreen(!fullscreen)
+                }
+                .padding(.trailing, 4)
+            }
+            .padding(.leading, 14).padding(.trailing, 4)
+            if fullscreen && !(model.video?.is_live ?? false) {
+                Seekbar(model: model, showThumb: true, scrub: $scrub, onInteract: { interaction += 1 })
+                    .padding(.horizontal, 16)
+            }
+        }
+        .padding(.bottom, fullscreen ? 16 : 10)
+    }
+
+    /// The time over the seek bar while scrubbing (Android's `ScrubPreview`, without the
+    /// storyboard frame).
+    private func scrubTime(_ seconds: Double, width: CGFloat) -> some View {
+        let frac = model.duration > 0 ? min(max(seconds / model.duration, 0), 1) : 0
+        let w: CGFloat = 120
+        let x = min(max(width * frac - w / 2, 8), width - w - 8)
+        return Text(Self.time(seconds))
+            .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 3)
+            .frame(width: w)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .offset(x: x, y: fullscreen ? -130 : -30)
+            .allowsHitTesting(false)
+    }
+
+    /// `Format.position`: 0:05, 12:34, 1:02:03.
+    static func time(_ s: Double) -> String {
+        guard s.isFinite, s > 0 else { return "0:00" }
+        let t = Int(s)
+        let (h, m, sec) = (t / 3600, t % 3600 / 60, t % 60)
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%d:%02d", m, sec)
+    }
+}
+
+/// The seek bar (Android `Seekbar.kt`): track, buffered and played ranges, and a thumb
+/// that grows while dragging; tap to jump, drag to scrub.
+struct Seekbar: View {
+    @ObservedObject var model: PlayerModel
+    let showThumb: Bool
+    @Binding var scrub: Double?
+    var onInteract: () -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width
+            let dur = max(model.duration, 1)
+            let shown = min(max((scrub ?? model.position) / dur, 0), 1)
+            let h: CGFloat = scrub != nil ? 5 : 3
+            let thumb: CGFloat = scrub != nil ? 8 : showThumb ? 6 : 0
+            ZStack(alignment: .leading) {
+                Rectangle().fill(.white.opacity(0.28)).frame(height: h)
+                Rectangle().fill(.white.opacity(0.5)).frame(width: w * min(max(model.buffered / dur, 0), 1), height: h)
+                Rectangle().fill(Theme.accent).frame(width: w * shown, height: h)
+                Circle().fill(Theme.accent).frame(width: thumb * 2, height: thumb * 2)
+                    .offset(x: w * shown - thumb)
+            }
+            .frame(height: 24)
+            .contentShape(Rectangle())
+            .animation(.easeOut(duration: 0.15), value: scrub != nil)
+            .animation(.easeOut(duration: 0.15), value: showThumb)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        scrub = min(max(v.location.x / w, 0), 1) * dur
+                        onInteract()
+                    }
+                    .onEnded { v in
+                        model.seek(to: min(max(v.location.x / w, 0), 1) * dur)
+                        scrub = nil
+                    }
+            )
+        }
+        .frame(height: 24)
+    }
+}
+
+/// `CircleButton`: an icon on the see-through dark circle.
+private struct CircleButton: View {
+    let icon: String
+    let size: CGFloat
+    var enabled = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: size * 0.4, weight: .semibold))
+                .foregroundStyle(.white.opacity(enabled ? 1 : 0.4))
+                .frame(width: size, height: size)
+                .background(controlBg, in: Circle())
+        }
+        .disabled(!enabled)
+    }
+}
+
+/// `Pill`: white text and icons on a dark capsule (hold for 2x, toasts).
+private struct Pill<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        HStack(spacing: 4) { content() }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.black.opacity(0.65), in: Capsule())
+    }
+}
+
+/// The autoplay switch on the top pill: a small switch with play / pause in its thumb.
+private struct AutoplaySwitch: View {
+    let on: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            ZStack(alignment: on ? .trailing : .leading) {
+                Capsule().fill(.white.opacity(on ? 0.5 : 0.2)).frame(width: 36, height: 20)
+                Circle().fill(.white.opacity(on ? 1 : 0.9)).frame(width: 18, height: 18)
+                    .overlay(Image(systemName: on ? "play.fill" : "pause.fill").font(.system(size: 8)).foregroundStyle(.black))
+                    .padding(1)
+            }
+            .animation(.easeOut(duration: 0.15), value: on)
+            .frame(height: 40)
+        }
+        .accessibilityLabel("Autoplay")
+        .accessibilityValue(on ? "On" : "Off")
+    }
+}
+
+/// `SeekRipple`: the half-circle glow with three chevrons and "10 seconds".
+private struct SeekRipple: View {
+    let seconds: Int
+    let forward: Bool
+    @State private var phase = 0
+
+    var body: some View {
+        ZStack {
+            (forward
+                ? UnevenRoundedRectangle(topLeadingRadius: 1000, bottomLeadingRadius: 1000)
+                : UnevenRoundedRectangle(bottomTrailingRadius: 1000, topTrailingRadius: 1000))
+                .fill(.white.opacity(0.14))
+            VStack(spacing: 4) {
+                HStack(spacing: 0) {
+                    ForEach(0..<3, id: \.self) { i in
+                        let idx = forward ? i : 2 - i
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 13))
+                            .scaleEffect(x: forward ? 1 : -1)
+                            .foregroundStyle(.white.opacity(idx == phase || idx == phase - 1 ? 1 : 0.35))
+                    }
+                }
+                Text("\(seconds) seconds").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(160))
+                phase = (phase + 1) % 4
+            }
+        }
+    }
+}
+
+/// The player's settings (Android `PlayerSettingsSheet.kt`): quality, speed, captions,
+/// loop, zoom to fill and the sleep timer, each list on its own page.
+struct PlayerSettingsSheet: View {
+    @ObservedObject var model: PlayerModel
+    @Environment(\.dismiss) private var dismiss
+    private enum Page { case main, quality, speed, captions, sleep }
+    @State private var page = Page.main
+    @State private var custom: Float = 1
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                switch page {
+                case .main: main
+                case .quality:
+                    Header(title: "Quality") { page = .main }
+                    Choice(title: "Auto", badge: "Adjusts to your connection", selected: model.quality == 0) { model.setQuality(0); dismiss() }
+                    ForEach(model.qualities, id: \.self) { h in
+                        Choice(title: "\(h)p", badge: h >= 2160 ? "4K" : h >= 720 ? "HD" : nil, selected: model.quality == h) { model.setQuality(h); dismiss() }
+                    }
+                case .speed:
+                    Header(title: "Playback speed") { page = .main }
+                    VStack(spacing: 4) {
+                        Text(Self.speed(custom)).font(.system(size: 24))
+                        Slider(value: $custom, in: 0.25...4, step: 0.05) { editing in if !editing { model.setSpeed(custom) } }
+                            .tint(Theme.accent)
+                    }
+                    .padding(.horizontal, 24).padding(.vertical, 8)
+                    ForEach([0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3] as [Float], id: \.self) { s in
+                        Choice(title: s == 1 ? "Normal" : Self.speed(s), badge: nil, selected: model.speed == s) { model.setSpeed(s); dismiss() }
+                    }
+                case .captions:
+                    Header(title: "Captions") { page = .main }
+                    Choice(title: "Off", badge: nil, selected: model.caption == nil) { model.setCaption(nil); dismiss() }
+                    ForEach(model.captions, id: \.self) { c in
+                        Choice(title: c.displayName, badge: nil, selected: model.caption == c) { model.setCaption(c); dismiss() }
+                    }
+                case .sleep:
+                    Header(title: "Sleep timer") { page = .main }
+                    Choice(title: "Off", badge: nil, selected: model.sleepAt == nil && !model.sleepAtEnd) { model.setSleepTimer(minutes: 0); dismiss() }
+                    ForEach([10, 15, 20, 30, 45, 60], id: \.self) { m in
+                        Choice(title: "\(m) minutes", badge: nil, selected: false) { model.setSleepTimer(minutes: m); dismiss() }
+                    }
+                    Choice(title: "End of video", badge: nil, selected: model.sleepAtEnd) { model.setSleepTimer(minutes: -1); dismiss() }
+                }
+            }
+            .padding(.top, 12).padding(.bottom, 12)
+            .animation(.easeOut(duration: 0.2), value: page)
+        }
+        .background(Theme.bg)
+        .onAppear { custom = model.speed }
+    }
+
+    @ViewBuilder private var main: some View {
+        let live = model.video?.is_live ?? false
+        if !model.qualities.isEmpty {
+            let h = model.playingHeight
+            MenuRow(icon: "slider.horizontal.3", title: "Quality", value: model.quality == 0 ? "Auto" + (h > 0 ? " (\(h)p)" : "") : "\(model.quality)p") { page = .quality }
+        }
+        if !live {
+            MenuRow(icon: "speedometer", title: "Playback speed", value: model.speed == 1 ? "Normal" : Self.speed(model.speed)) { page = .speed }
+        }
+        MenuRow(icon: "captions.bubble", title: "Captions", value: model.caption?.displayName ?? (model.captions.isEmpty ? "Unavailable" : "Off")) {
+            if !model.captions.isEmpty { page = .captions }
+        }
+        ToggleRow(icon: "repeat", title: "Loop video", on: model.loop) { model.loop = $0 }
+        ToggleRow(icon: "aspectratio", title: "Zoom to fill", on: model.zoom) { model.zoom = $0 }
+        MenuRow(icon: "moon", title: "Sleep timer", value: model.sleepAtEnd ? "End of video" : model.sleepAt.map { "\(Int($0.timeIntervalSinceNow / 60) + 1) min left" } ?? "Off") { page = .sleep }
+    }
+
+    /// `Format.speed`: 1.5x, 0.25x.
+    static func speed(_ s: Float) -> String {
+        let r = (s * 100).rounded() / 100
+        return (r == r.rounded() ? String(format: "%.0f", r) : String(format: "%g", r)) + "x"
+    }
+}
+
+private struct Header: View {
+    let title: String
+    let back: () -> Void
+    var body: some View {
+        Button(action: back) {
+            HStack(spacing: 16) {
+                Image(systemName: "arrow.left").font(.system(size: 18))
+                Text(title).font(.titleMedium)
+                Spacer()
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MenuRow: View {
+    let icon: String
+    let title: String
+    let value: String
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 20) {
+                Image(systemName: icon).font(.system(size: 18)).frame(width: 24)
+                Text(title).font(.system(size: 16))
+                Spacer()
+                Text(value).font(.system(size: 14)).foregroundStyle(Theme.text2)
+                Image(systemName: "chevron.right").font(.system(size: 13)).foregroundStyle(Theme.text2)
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ToggleRow: View {
+    let icon: String
+    let title: String
+    let on: Bool
+    let set: (Bool) -> Void
+    var body: some View {
+        Toggle(isOn: Binding(get: { on }, set: set)) {
+            HStack(spacing: 20) {
+                Image(systemName: icon).font(.system(size: 18)).frame(width: 24)
+                Text(title).font(.system(size: 16))
+            }
+            .foregroundStyle(Theme.text)
+        }
+        .tint(Theme.accent)
+        .padding(.horizontal, 20).padding(.vertical, 6)
+    }
+}
+
+private struct Choice: View {
+    let title: String
+    let badge: String?
+    let selected: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                Image(systemName: "checkmark").font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(selected ? Theme.accent : .clear)
+                    .frame(width: 22)
+                Text(title).font(.system(size: 16)).foregroundStyle(Theme.text)
+                if let badge { Text(badge).font(.labelSmall).foregroundStyle(Theme.accent) }
+                Spacer()
+            }
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

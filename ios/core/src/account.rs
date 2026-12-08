@@ -204,17 +204,97 @@ fn parse_account(r: &Value) -> Account {
 
 /// The account's home feed (YouTube's own recommendations for it).
 pub fn home(access_token: &str) -> Result<Feed> {
-    Ok(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEwhat_to_watch" }))?))
+    Ok(with_avatars(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEwhat_to_watch" }))?)))
 }
 
 /// The account's subscriptions feed.
 pub fn subscriptions(access_token: &str) -> Result<Feed> {
-    Ok(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEsubscriptions" }))?))
+    Ok(with_avatars(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEsubscriptions" }))?)))
+}
+
+/// The account's watch history, most recent first.
+pub fn history(access_token: &str) -> Result<Feed> {
+    Ok(with_avatars(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEhistory" }))?)))
 }
 
 /// The next page of a signed-in feed or playlist.
 pub fn browse_continue(access_token: &str, token: &str) -> Result<Feed> {
-    Ok(feed(&tv_call(access_token, "browse", json!({ "continuation": token }))?))
+    Ok(with_avatars(feed(&tv_call(access_token, "browse", json!({ "continuation": token }))?)))
+}
+
+/// Likes ("like"), dislikes ("dislike") or clears the rating ("removelike") of a video.
+pub fn rate(access_token: &str, video_id: &str, kind: &str) -> Result<()> {
+    if !matches!(kind, "like" | "dislike" | "removelike") {
+        return Err(anyhow!("unknown rating {kind}"));
+    }
+    tv_call(access_token, &format!("like/{kind}"), json!({ "target": { "videoId": video_id } }))?;
+    Ok(())
+}
+
+/// Channel avatars found so far, for as long as the app runs. Keys: "id:<channel id>" ->
+/// avatar url, and "name:<lowercase name>" -> "<channel id>|<avatar url>" (empty when no
+/// channel has that name), as in the desktop app's `auth::avatar_cache`.
+fn avatar_cache() -> &'static parking_lot::Mutex<std::collections::HashMap<String, String>> {
+    static CACHE: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn name_key(n: &str) -> String {
+    format!("name:{}", n.trim().to_lowercase())
+}
+
+/// TV feed tiles carry no channel avatar: each channel's is looked up once (by id, or by
+/// name when the tile has no id), all at the same time (the desktop app's `fill_avatars`).
+fn with_avatars(mut feed: Feed) -> Feed {
+    let cache = avatar_cache();
+    let (by_id, by_name) = {
+        let mut c = cache.lock();
+        let (mut by_id, mut by_name) = (Vec::<String>::new(), Vec::<String>::new());
+        for v in &feed.videos {
+            if !v.channel_id.is_empty() && !v.avatar.is_empty() {
+                c.entry(format!("id:{}", v.channel_id)).or_insert_with(|| v.avatar.clone());
+            } else if !v.channel_id.is_empty() {
+                if !c.contains_key(&format!("id:{}", v.channel_id)) && !by_id.contains(&v.channel_id) {
+                    by_id.push(v.channel_id.clone());
+                }
+            } else if !v.channel.is_empty() && !c.contains_key(&name_key(&v.channel)) && !by_name.contains(&v.channel) {
+                by_name.push(v.channel.clone());
+            }
+        }
+        (by_id, by_name)
+    };
+    if !by_id.is_empty() || !by_name.is_empty() {
+        let found: Vec<(String, String)> = std::thread::scope(|s| {
+            let mut jobs = Vec::new();
+            for id in &by_id {
+                jobs.push(s.spawn(move || crate::channel_avatar(id).ok().flatten().map(|a| vec![(format!("id:{id}"), a)]).unwrap_or_default()));
+            }
+            for name in &by_name {
+                jobs.push(s.spawn(move || match crate::channel_by_name(name) {
+                    Ok(Some((id, a))) => vec![(name_key(name), format!("{id}|{a}")), (format!("id:{id}"), a)],
+                    // misses are kept too, so a name isn't searched on every load
+                    Ok(None) => vec![(name_key(name), String::new())],
+                    Err(_) => vec![],
+                }));
+            }
+            jobs.into_iter().filter_map(|j| j.join().ok()).flatten().collect()
+        });
+        let mut c = cache.lock();
+        if c.len() > 5000 {
+            c.clear();
+        }
+        c.extend(found);
+    }
+    let c = cache.lock();
+    for v in feed.videos.iter_mut().filter(|v| v.avatar.is_empty()) {
+        if !v.channel_id.is_empty() {
+            v.avatar = c.get(&format!("id:{}", v.channel_id)).cloned().unwrap_or_default();
+        } else if let Some((id, a)) = c.get(&name_key(&v.channel)).and_then(|e| e.split_once('|')) {
+            v.channel_id = id.to_string();
+            v.avatar = a.to_string();
+        }
+    }
+    feed
 }
 
 /// The account's playlists, its own and saved ones, Watch later and Liked videos among them.

@@ -61,7 +61,38 @@ struct RootView: View {
                     .transition(.move(edge: .bottom))
                     .zIndex(1)
             }
+
+            // Android's fullscreen: the player alone, sideways, over everything
+            if model.fullscreen && model.video != nil {
+                ZStack {
+                    Color.black
+                    PlayerSurface(model: model, fill: model.zoom)
+                    PlayerControls(model: model, fullscreen: true)
+                }
+                .ignoresSafeArea()
+                .statusBarHidden()
+                .persistentSystemOverlays(.hidden)
+                .transition(.opacity)
+                .zIndex(2)
+                // swipe down to leave fullscreen
+                .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
+                    if v.translation.height > 80 && abs(v.translation.width) < v.translation.height { model.setFullscreen(false) }
+                })
+            }
         }
+        .background(
+            // turning the phone sideways while watching goes fullscreen, upright leaves it
+            GeometryReader { g in
+                Color.clear.onChange(of: g.size.width > g.size.height) { _, landscape in
+                    if landscape && model.expanded && model.video != nil && !model.fullscreen {
+                        withAnimation(.easeInOut(duration: 0.25)) { model.fullscreen = true }
+                    } else if !landscape && model.fullscreen {
+                        withAnimation(.easeInOut(duration: 0.25)) { model.fullscreen = false }
+                    }
+                }
+            }
+            .ignoresSafeArea()
+        )
         .onChange(of: scenePhase) { _, phase in
             model.scenePhase(phase)
         }
