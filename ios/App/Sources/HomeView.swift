@@ -1,11 +1,14 @@
 import SwiftUI
 
 /// Home (Android `ui/screens/home/HomeScreen.kt`): the top bar, the topic chips and a
-/// feed of video cards. Signed out with nothing watched yet, the Android app ends up
-/// at video searches for each chip; that is all the prototype has, so it does the same.
+/// feed of video cards. Signed in, "All" is the account's own home feed. Signed out
+/// with nothing watched yet, the Android app ends up at video searches for each chip;
+/// that is all the prototype has then, so it does the same.
 struct HomeView: View {
     var openSearch: () -> Void
     @EnvironmentObject private var model: PlayerModel
+    @EnvironmentObject private var account: Account
+    @StateObject private var home = SignedInList()
     @State private var chip = 0
     @State private var feeds: [Int: [Video]] = [:]
     @State private var error: String?
@@ -35,27 +38,41 @@ struct HomeView: View {
             .scrollIndicators(.hidden)
             .padding(.bottom, 8)
 
-            ScrollView {
-                if let videos = feeds[chip] {
-                    LazyVStack(spacing: 0) {
-                        ForEach(videos) { v in
-                            VideoCard(video: v) { model.open(v) }
-                        }
-                    }
-                } else if let error {
-                    ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
-                } else {
-                    ForEach(0..<3, id: \.self) { _ in SkeletonCard() }
-                }
+            if chip == 0 && account.signedIn {
+                VideoFeed(list: home, empty: "Your home feed is empty.")
+            } else {
+                searchFeed
             }
-            .refreshable { await load(force: true) }
         }
         .task(id: chip) { await load(force: false) }
+        .task(id: account.info?.name) {
+            home.reset()
+            // signed out again: "All" goes back to its search
+            guard account.signedIn else { return await load(force: false) }
+            await home.load(account) { try await Core.home($0) }
+        }
+    }
+
+    private var searchFeed: some View {
+        ScrollView {
+            if let videos = feeds[chip] {
+                LazyVStack(spacing: 0) {
+                    ForEach(videos) { v in
+                        VideoCard(video: v) { model.open(v) }
+                    }
+                }
+            } else if let error {
+                ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                ForEach(0..<3, id: \.self) { _ in SkeletonCard() }
+            }
+        }
+        .refreshable { await load(force: true) }
     }
 
     private func load(force: Bool) async {
         let i = chip
-        guard force || feeds[i] == nil else { return }
+        guard force || feeds[i] == nil, !(i == 0 && account.signedIn) else { return }
         error = nil
         do {
             feeds[i] = try await Core.search(chips[i].1)

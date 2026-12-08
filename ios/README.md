@@ -3,9 +3,13 @@
 A SwiftUI app on top of a small Rust core. It searches YouTube and plays a
 video with AVPlayer from the HLS manifest that YouTube's Apple clients get.
 
-- `core/`: the Rust core (`staticlib`). Search, and the player request with the
-  visionOS client and then the iOS one, as the desktop app's `src/api/streams.rs`
-  does. Swift calls it through C functions that return JSON (`include/streamtube_core.h`).
+- `core/`: the Rust core (`staticlib`). Search, the Shorts feed, and the player request
+  with the visionOS client and then the iOS one, as the desktop app's `src/api/streams.rs`
+  does. `core/src/account.rs` is the desktop app's `auth.rs`, trimmed: the TV device-code
+  sign-in and the signed-in account's home and subscriptions feeds and playlists. The core
+  keeps nothing on disk; the app keeps the refresh token in the Keychain and passes an
+  access token to each signed-in call. Swift calls the core through C functions that
+  return JSON (`include/streamtube_core.h`).
 - `App/`: the SwiftUI app. `project.yml` is an [XcodeGen](https://github.com/yonaskolb/XcodeGen) spec.
 
 The core is a trimmed copy of the desktop code for now. A real port would move
@@ -42,6 +46,13 @@ watch page, classic mini player, search), in its dark and light palettes:
   pull down) and keeps playing; tap or swipe up to open it again
 - search with a pasted YouTube link opening the video
 - bottom navigation: Home, Shorts, Subscriptions, You
+- sign-in with a code (YouTube's TV device flow, like the desktop and Android apps): from
+  Settings or the You tab, the code shown big, a button that opens youtube.com/activate
+  with it filled in, and polling until it is approved; signed in, Home's "All" is the
+  account's home feed, Subscriptions its subscriptions feed, and You its playlists
+  (Watch later, Liked videos and its own), each opening a list of its videos
+- Shorts: a vertical pager, each Short on its own looped player, playing only while on
+  screen (the main player pauses), more loaded as the end nears
 - Now Playing on the lock screen and in the Dynamic Island (title, channel,
   thumbnail, position), and playback goes on with the screen locked or the app
   in the background (`UIBackgroundModes: audio`)
@@ -62,6 +73,7 @@ Silent test runs in the simulator (debug builds):
 
 ## Not done
 
-Sign-in, Shorts, Subscriptions, You, Settings (placeholders now), comments,
+Settings beyond the account, history, likes and subscribing, Shorts' like and comment
+rail, channel avatars on the TV feeds' cards (the desktop app looks them up), comments,
 search suggestions and filters, the ⋮ menu's actions, captions, quality choice,
 an unsigned IPA in CI.

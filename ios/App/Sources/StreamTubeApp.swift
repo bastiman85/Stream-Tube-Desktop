@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct StreamTubeApp: App {
     @StateObject private var model = PlayerModel()
+    @StateObject private var account = Account()
 
     init() {
         // a media app's session: plays with the silent switch on and in the background
@@ -14,6 +15,7 @@ struct StreamTubeApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(model)
+                .environmentObject(account)
                 .tint(Theme.accent)
         }
     }

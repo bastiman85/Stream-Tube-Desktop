@@ -1,0 +1,453 @@
+//! Sign-in with YouTube's TV device flow, and what the signed-in account sees: its
+//! home and subscriptions feeds and its playlists. The desktop app's `src/api/auth.rs`,
+//! trimmed: the core keeps nothing on disk, so the app keeps the refresh token (in the
+//! Keychain) and passes an access token to every signed-in call.
+
+use crate::{Feed, Video, best_thumb, feed, find, find_all, https, is_ad, post_json, post_json_status, text};
+use anyhow::{Result, anyhow};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+// Public OAuth client of the YouTube TV app (the same as the desktop app's).
+const CLIENT_ID: &str = "861556708454-d6dlm3lh05idd8npek18k6be8ba3oc68.apps.googleusercontent.com";
+const CLIENT_SECRET: &str = "SboVhoG9s0rNafixCSGGKXAT";
+const SCOPE: &str = "http://gdata.youtube.com https://www.googleapis.com/auth/youtube-paid-content";
+const TV_VERSION: &str = "7.20251120.13.00";
+// YouTube's own activation page: unlike google.com/device it lets the user pick a brand account.
+const ACTIVATE_URL: &str = "https://www.youtube.com/activate";
+const TV_UA: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)";
+
+/// What the user approves at youtube.com/activate.
+#[derive(Serialize, Debug, Clone)]
+pub struct DeviceCode {
+    pub user_code: String,
+    /// the activation page with the code filled in
+    pub verification_url: String,
+    pub device_code: String,
+    /// seconds between polls
+    pub interval: u64,
+    /// seconds the code lives
+    pub expires_in: u64,
+}
+
+/// Where a sign-in stands.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum LoginPoll {
+    Pending,
+    /// poll less often
+    SlowDown,
+    Denied,
+    Expired,
+    Approved { refresh_token: String, access_token: String, expires_in: u64 },
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct Token {
+    pub access_token: String,
+    pub expires_in: u64,
+}
+
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct Account {
+    pub name: String,
+    pub handle: Option<String>,
+    pub avatar: Option<String>,
+}
+
+/// One of the account's playlists.
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct Playlist {
+    pub id: String,
+    pub title: String,
+    pub thumbnail: String,
+    /// "12 videos" and the like, as YouTube words it
+    pub count: String,
+}
+
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct PlaylistPage {
+    pub title: String,
+    pub count: String,
+    pub owner: String,
+    pub videos: Vec<Video>,
+    pub continuation: Option<String>,
+}
+
+fn oauth_post(url: &str, body: Value) -> Result<(u16, Value)> {
+    post_json_status(url, &body, &[("User-Agent", TV_UA)])
+}
+
+/// A fresh random device id, 32 hex digits (std's per-instance hash keys are random).
+fn device_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    (0..2u64)
+        .map(|i| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u64(nanos ^ i);
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+/// The activation page with `user_code` filled in (query-encoded).
+fn sign_in_url(user_code: &str) -> String {
+    let mut q = String::new();
+    for b in user_code.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => q.push(b as char),
+            b' ' => q.push('+'),
+            _ => q.push_str(&format!("%{b:02X}")),
+        }
+    }
+    format!("{ACTIVATE_URL}?user_code={q}")
+}
+
+/// Step 1: a code for the user to approve at youtube.com/activate.
+pub fn login_start() -> Result<DeviceCode> {
+    let (_, v) = oauth_post(
+        "https://www.youtube.com/o/oauth2/device/code",
+        json!({ "client_id": CLIENT_ID, "scope": SCOPE, "device_id": device_id(), "device_model": "ytlr::" }),
+    )?;
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let user_code = s("user_code").ok_or_else(|| anyhow!("no user code"))?;
+    Ok(DeviceCode {
+        verification_url: sign_in_url(&user_code),
+        device_code: s("device_code").ok_or_else(|| anyhow!("no device code"))?,
+        user_code,
+        interval: v.get("interval").and_then(Value::as_u64).unwrap_or(5),
+        expires_in: v.get("expires_in").and_then(Value::as_u64).unwrap_or(1800),
+    })
+}
+
+/// Step 2: whether the user has approved the code yet.
+pub fn login_poll(device_code: &str) -> Result<LoginPoll> {
+    let (_, v) = oauth_post(
+        "https://www.youtube.com/o/oauth2/token",
+        json!({
+            "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "code": device_code,
+            "grant_type": "http://oauth.net/grant_type/device/1.0"
+        }),
+    )?;
+    poll_result(&v)
+}
+
+fn poll_result(v: &Value) -> Result<LoginPoll> {
+    if let Some(err) = v.get("error").and_then(Value::as_str) {
+        return match err {
+            "authorization_pending" => Ok(LoginPoll::Pending),
+            "slow_down" => Ok(LoginPoll::SlowDown),
+            "expired_token" => Ok(LoginPoll::Expired),
+            "access_denied" => Ok(LoginPoll::Denied),
+            e => Err(anyhow!("Sign-in failed: {e}")),
+        };
+    }
+    let access = v.get("access_token").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| anyhow!("Sign-in failed: no access token"))?;
+    let refresh = v.get("refresh_token").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| anyhow!("Sign-in failed: no refresh token"))?;
+    Ok(LoginPoll::Approved {
+        refresh_token: refresh.to_string(),
+        access_token: access.to_string(),
+        expires_in: v.get("expires_in").and_then(Value::as_u64).unwrap_or(3600),
+    })
+}
+
+/// A new access token for a refresh token. The error is exactly "revoked" when the
+/// grant is gone (removed from the Google account page): the app then signs out.
+pub fn refresh(refresh_token: &str) -> Result<Token> {
+    let (status, v) = oauth_post(
+        "https://www.youtube.com/o/oauth2/token",
+        json!({
+            "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET,
+            "refresh_token": refresh_token, "grant_type": "refresh_token"
+        }),
+    )?;
+    if let Some(tok) = v.get("access_token").and_then(Value::as_str).filter(|t| !t.is_empty()) {
+        return Ok(Token { access_token: tok.to_string(), expires_in: v.get("expires_in").and_then(Value::as_u64).unwrap_or(3600) });
+    }
+    if status == 400 || status == 401 {
+        return Err(anyhow!("revoked"));
+    }
+    Err(anyhow!("Couldn't refresh the sign-in (HTTP {status})"))
+}
+
+/// An authorized call to the TV Innertube client.
+fn tv_call(access_token: &str, endpoint: &str, mut body: Value) -> Result<Value> {
+    body["context"] = json!({ "client": { "clientName": "TVHTML5", "clientVersion": TV_VERSION, "hl": "en", "gl": "US" } });
+    let auth = format!("Bearer {access_token}");
+    post_json(
+        &format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"),
+        &body,
+        &[
+            ("User-Agent", TV_UA),
+            ("Authorization", &auth),
+            ("X-YouTube-Client-Name", "7"),
+            ("X-YouTube-Client-Version", TV_VERSION),
+            ("Origin", "https://www.youtube.com"),
+        ],
+    )
+}
+
+/// The signed-in account's name, handle and picture.
+pub fn account(access_token: &str) -> Result<Account> {
+    let r = tv_call(access_token, "account/accounts_list", json!({ "accountReadMask": { "returnOwner": true } }))?;
+    Ok(parse_account(&r))
+}
+
+fn parse_account(r: &Value) -> Account {
+    let item = find(r, "accountItem").or_else(|| find(r, "accountItemRenderer")).unwrap_or(r);
+    let name = Some(text(item.get("accountName"))).filter(|s| !s.is_empty()).unwrap_or_else(|| "YouTube account".into());
+    let handle = Some(text(item.get("channelHandle"))).filter(|s| !s.is_empty());
+    let avatar = Some(best_thumb(item.get("accountPhoto"))).filter(|s| !s.is_empty());
+    Account { name, handle, avatar }
+}
+
+/// The account's home feed (YouTube's own recommendations for it).
+pub fn home(access_token: &str) -> Result<Feed> {
+    Ok(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEwhat_to_watch" }))?))
+}
+
+/// The account's subscriptions feed.
+pub fn subscriptions(access_token: &str) -> Result<Feed> {
+    Ok(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEsubscriptions" }))?))
+}
+
+/// The next page of a signed-in feed or playlist.
+pub fn browse_continue(access_token: &str, token: &str) -> Result<Feed> {
+    Ok(feed(&tv_call(access_token, "browse", json!({ "continuation": token }))?))
+}
+
+/// The account's playlists, its own and saved ones, Watch later and Liked videos among them.
+pub fn playlists(access_token: &str) -> Result<Vec<Playlist>> {
+    Ok(parse_playlists(&tv_call(access_token, "browse", json!({ "browseId": "FEplaylist_aggregation" }))?))
+}
+
+/// The tile's text lines without the "•" separators.
+fn tile_lines(md: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    find_all(md, "lineItemRenderer", &mut lines);
+    lines.iter().map(|l| text(l.get("text"))).map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "•").collect()
+}
+
+fn parse_playlists(r: &Value) -> Vec<Playlist> {
+    let mut tiles = Vec::new();
+    find_all(r, "tileRenderer", &mut tiles);
+    let mut out: Vec<Playlist> = Vec::new();
+    for t in tiles {
+        if t.get("contentType").and_then(Value::as_str) != Some("TILE_CONTENT_TYPE_PLAYLIST") {
+            continue;
+        }
+        let Some(id) = t.get("contentId").and_then(Value::as_str) else { continue };
+        if out.iter().any(|p| p.id == id) {
+            continue;
+        }
+        let md = t.pointer("/metadata/tileMetadataRenderer");
+        let lines = md.map(tile_lines).unwrap_or_default();
+        out.push(Playlist {
+            id: id.to_string(),
+            title: text(md.and_then(|m| m.get("title"))),
+            thumbnail: t
+                .pointer("/header/tileHeaderRenderer/thumbnail/thumbnails")
+                .and_then(Value::as_array)
+                .and_then(|a| a.last())
+                .and_then(|x| x.get("url"))
+                .and_then(Value::as_str)
+                .map(https)
+                .unwrap_or_default(),
+            count: lines.iter().find(|l| l.to_lowercase().contains("video")).cloned().unwrap_or_else(|| lines.join(" • ")),
+        });
+    }
+    out
+}
+
+/// A playlist as the account sees it (private ones, WL and LL too).
+pub fn playlist(access_token: &str, playlist_id: &str) -> Result<PlaylistPage> {
+    let r = tv_call(access_token, "browse", json!({ "browseId": format!("VL{playlist_id}") }))?;
+    Ok(parse_playlist(&r))
+}
+
+fn parse_playlist(r: &Value) -> PlaylistPage {
+    let Feed { videos, continuation } = feed(r);
+    let mut page = PlaylistPage { videos, continuation, ..Default::default() };
+    if let Some(m) = find(r, "entityMetadataRenderer") {
+        page.title = text(m.get("title"));
+        let parts = tile_lines(m);
+        page.count = parts.iter().find(|p| p.to_lowercase().contains("video")).cloned().unwrap_or_default();
+        page.owner = parts.first().filter(|p| !p.to_lowercase().contains("video")).cloned().unwrap_or_default();
+    }
+    page
+}
+
+/// A TV client tile (home, subscriptions, playlists): the desktop app's `parse_tile`, videos only.
+pub(crate) fn from_tile(t: &Value) -> Option<Video> {
+    if is_ad(t) {
+        return None;
+    }
+    let ctype = t.get("contentType").and_then(Value::as_str).unwrap_or("");
+    if !ctype.is_empty() && ctype != "TILE_CONTENT_TYPE_VIDEO" {
+        return None;
+    }
+    // a show tile opens the show's page, not a video
+    if t.pointer("/onSelectCommand/browseEndpoint").is_some() {
+        return None;
+    }
+    let id = t
+        .get("contentId")
+        .and_then(Value::as_str)
+        .or_else(|| t.pointer("/onSelectCommand/watchEndpoint/videoId").and_then(Value::as_str))?
+        .to_string();
+    let meta = t.pointer("/metadata/tileMetadataRenderer")?;
+    let mut thumbnail = best_thumb(t.pointer("/header/tileHeaderRenderer/thumbnail"));
+    if thumbnail.is_empty() {
+        thumbnail = format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg");
+    }
+    let mut overlays = Vec::new();
+    find_all(t, "thumbnailOverlayTimeStatusRenderer", &mut overlays);
+    let badge = overlays.first().map(|o| text(o.get("text"))).unwrap_or_default();
+    let is_live = overlays.iter().any(|o| o.get("style").and_then(Value::as_str) == Some("LIVE"));
+    let mut parts: Vec<String> = Vec::new();
+    let mut channel_id = String::new();
+    for line in meta.get("lines").and_then(Value::as_array).into_iter().flatten() {
+        for item in line.pointer("/lineRenderer/items").and_then(Value::as_array).into_iter().flatten() {
+            let r = item.get("lineItemRenderer").unwrap_or(item);
+            if channel_id.is_empty() {
+                if let Some(b) = find(r, "browseEndpoint").and_then(|b| b.get("browseId")).and_then(Value::as_str) {
+                    channel_id = b.to_string();
+                }
+            }
+            let tx = text(r.get("text"));
+            let tx = tx.trim().trim_matches('•').trim();
+            if !tx.is_empty() {
+                parts.push(tx.to_string());
+            }
+        }
+    }
+    // the date reads as a relative time, the views mention views (or start with a
+    // number after the channel), and the channel is the rest, first
+    let low = |p: &String| p.to_lowercase();
+    let published = parts.iter().find(|p| low(p).contains("ago") || low(p).contains("streamed")).cloned().unwrap_or_default();
+    let views = parts
+        .iter()
+        .find(|p| low(p).contains("view") || low(p).contains("watching"))
+        .or_else(|| parts.iter().skip(1).find(|p| **p != published && p.starts_with(|c: char| c.is_ascii_digit())))
+        .cloned()
+        .unwrap_or_default();
+    let channel = parts.iter().find(|p| **p != views && **p != published).cloned().unwrap_or_default();
+    let is_length = !badge.is_empty() && badge.contains(':') && badge.chars().all(|c| c.is_ascii_digit() || c == ':');
+    Some(Video {
+        id,
+        title: text(meta.get("title")),
+        channel,
+        channel_id,
+        avatar: String::new(),
+        length: if is_length { badge } else { String::new() },
+        views,
+        published,
+        thumbnail,
+        is_live,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(t: &str) -> Value {
+        json!({ "lineItemRenderer": { "text": { "runs": [{ "text": t }] } } })
+    }
+
+    #[test]
+    fn opens_the_activation_page_with_the_code_filled_in() {
+        assert_eq!(sign_in_url("HDZ-QKX-JSMD"), "https://www.youtube.com/activate?user_code=HDZ-QKX-JSMD");
+        assert_eq!(sign_in_url("A&B C"), "https://www.youtube.com/activate?user_code=A%26B+C");
+        let id = device_id();
+        assert!(id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
+        assert_ne!(id, device_id());
+    }
+
+    #[test]
+    fn reads_every_poll_answer() {
+        assert_eq!(poll_result(&json!({ "error": "authorization_pending" })).unwrap(), LoginPoll::Pending);
+        assert_eq!(poll_result(&json!({ "error": "slow_down" })).unwrap(), LoginPoll::SlowDown);
+        assert_eq!(poll_result(&json!({ "error": "expired_token" })).unwrap(), LoginPoll::Expired);
+        assert_eq!(poll_result(&json!({ "error": "access_denied" })).unwrap(), LoginPoll::Denied);
+        assert!(poll_result(&json!({ "error": "invalid_client" })).is_err());
+        assert!(poll_result(&json!({ "access_token": "a" })).is_err(), "a grant without a refresh token can't be kept");
+        let ok = poll_result(&json!({ "access_token": "a", "refresh_token": "r", "expires_in": 3599 })).unwrap();
+        assert_eq!(ok, LoginPoll::Approved { refresh_token: "r".into(), access_token: "a".into(), expires_in: 3599 });
+        assert_eq!(
+            serde_json::to_value(&ok).unwrap(),
+            json!({ "status": "approved", "refresh_token": "r", "access_token": "a", "expires_in": 3599 })
+        );
+        assert_eq!(serde_json::to_value(LoginPoll::SlowDown).unwrap(), json!({ "status": "slow_down" }));
+    }
+
+    #[test]
+    fn reads_the_account() {
+        let r = json!({ "contents": [{ "accountSectionListRenderer": { "contents": [{ "accountItem": {
+            "accountName": { "simpleText": "Ada" },
+            "channelHandle": { "simpleText": "@ada" },
+            "accountPhoto": { "thumbnails": [{ "url": "//a/s88", "width": 88 }, { "url": "//a/s176", "width": 176 }] }
+        } }] } }] });
+        assert_eq!(parse_account(&r), Account { name: "Ada".into(), handle: Some("@ada".into()), avatar: Some("https://a/s176".into()) });
+        assert_eq!(parse_account(&json!({})).name, "YouTube account");
+    }
+
+    #[test]
+    fn reads_tv_video_tiles() {
+        let tile = json!({
+            "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "vid",
+            "header": { "tileHeaderRenderer": { "thumbnail": { "thumbnails": [{ "url": "https://t/1.jpg", "width": 480 }] },
+                "thumbnailOverlays": [{ "thumbnailOverlayTimeStatusRenderer": { "text": { "simpleText": "12:34" }, "style": "DEFAULT" } }] } },
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "A video" }, "lines": [
+                { "lineRenderer": { "items": [{ "lineItemRenderer": { "text": { "runs": [{ "text": "Channel",
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "UCabc" } } }] } } }] } },
+                { "lineRenderer": { "items": [line("1.2M views"), line("•"), line("3 days ago")] } }
+            ] } }
+        });
+        let v = from_tile(&tile).unwrap();
+        assert_eq!(
+            (v.id.as_str(), v.title.as_str(), v.channel.as_str(), v.channel_id.as_str(), v.views.as_str(), v.published.as_str(), v.length.as_str(), v.thumbnail.as_str()),
+            ("vid", "A video", "Channel", "UCabc", "1.2M views", "3 days ago", "12:34", "https://t/1.jpg")
+        );
+        let mut live = tile.clone();
+        live["header"]["tileHeaderRenderer"]["thumbnailOverlays"][0]["thumbnailOverlayTimeStatusRenderer"] = json!({ "text": { "simpleText": "LIVE" }, "style": "LIVE" });
+        let l = from_tile(&live).unwrap();
+        assert!(l.is_live && l.length.is_empty());
+        // playlists and shows aren't videos
+        assert!(from_tile(&json!({ "contentType": "TILE_CONTENT_TYPE_PLAYLIST", "contentId": "PL1", "metadata": { "tileMetadataRenderer": {} } })).is_none());
+        let mut show = tile.clone();
+        show["onSelectCommand"] = json!({ "browseEndpoint": { "browseId": "VLPLshow" } });
+        assert!(from_tile(&show).is_none());
+        // a feed of tiles, through the shared collector
+        let f = feed(&json!({ "contents": [{ "shelfRenderer": { "content": { "horizontalListRenderer": { "items": [{ "tileRenderer": tile }] } } } }],
+            "continuationContents": { "nextContinuationData": { "continuation": "tv-next" } } }));
+        assert_eq!(f.videos.len(), 1);
+        assert_eq!(f.continuation.as_deref(), Some("tv-next"));
+    }
+
+    #[test]
+    fn reads_the_playlists_and_a_playlist() {
+        let pl = |id: &str, title: &str, count: &str| json!({ "tileRenderer": {
+            "contentType": "TILE_CONTENT_TYPE_PLAYLIST", "contentId": id,
+            "header": { "tileHeaderRenderer": { "thumbnail": { "thumbnails": [{ "url": "//t/small" }, { "url": "//t/big" }] } } },
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": title }, "lines": [{ "lineRenderer": { "items": [line("Private"), line("•"), line(count)] } }] } }
+        } });
+        let r = json!({ "contents": [pl("WL", "Watch later", "12 videos"), pl("LL", "Liked videos", "3 videos"), pl("PL1", "Mine", "1 video"), pl("WL", "dup", "")] });
+        let lists = parse_playlists(&r);
+        assert_eq!(lists.len(), 3);
+        assert_eq!(lists[0], Playlist { id: "WL".into(), title: "Watch later".into(), thumbnail: "https://t/big".into(), count: "12 videos".into() });
+        assert_eq!(lists[2].count, "1 video");
+
+        let page = parse_playlist(&json!({
+            "header": { "entityMetadataRenderer": { "title": { "simpleText": "Mine" }, "lines": [{ "lineRenderer": { "items": [line("Ada"), line("•"), line("2 videos")] } }] } },
+            "contents": [
+                { "tileRenderer": { "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "a", "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "A" } } } } },
+                { "tileRenderer": { "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "b", "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "B" } } } } }
+            ]
+        }));
+        assert_eq!((page.title.as_str(), page.count.as_str(), page.owner.as_str()), ("Mine", "2 videos", "Ada"));
+        assert_eq!(page.videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(page.videos[0].thumbnail, "https://i.ytimg.com/vi/a/hqdefault.jpg");
+    }
+}

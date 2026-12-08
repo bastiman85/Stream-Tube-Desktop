@@ -40,7 +40,9 @@ struct RootView: View {
                     } else {
                         switch tab {
                         case .home: HomeView(openSearch: { searching = true })
-                        default: Placeholder(tab: tab, openSearch: { searching = true })
+                        case .shorts: ShortsView(openSearch: { searching = true })
+                        case .subscriptions: SubscriptionsView(openSearch: { searching = true })
+                        case .you: LibraryView(openSearch: { searching = true })
                         }
                     }
                 }
@@ -103,27 +105,12 @@ struct MainTopBar: View {
             Spacer()
             Button(action: openSearch) { Image(systemName: "magnifyingglass").frame(width: 48, height: 48) }
             Button { showSettings = true } label: { Image(systemName: "gearshape").frame(width: 48, height: 48) }
+                .accessibilityIdentifier("settingsButton")
         }
         .font(.system(size: 20))
         .foregroundStyle(Theme.text)
         .padding(.leading, 14).padding(.trailing, 4)
         .frame(height: 56)
-        .sheet(isPresented: $showSettings) {
-            ContentUnavailableView("Settings", systemImage: "gearshape", description: Text("Not in the prototype yet."))
-                .presentationDetents([.medium])
-        }
-    }
-}
-
-struct Placeholder: View {
-    let tab: Tab
-    var openSearch: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            MainTopBar(openSearch: openSearch)
-            ContentUnavailableView(tab.title, systemImage: tab.icon.0, description: Text("Not in the prototype yet."))
-                .frame(maxHeight: .infinity)
-        }
+        .sheet(isPresented: $showSettings) { SettingsSheet() }
     }
 }

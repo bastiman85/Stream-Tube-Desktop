@@ -5,6 +5,11 @@
 //!
 //! Swift calls the C functions at the bottom. Every result is a JSON string,
 //! `{"ok": …}` or `{"error": "…"}`, freed with `st_free`.
+//!
+//! Sign-in and the signed-in account's feeds are in `account` (the desktop app's
+//! `auth.rs`); the core keeps no state on disk, so those calls take the access token.
+
+mod account;
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
@@ -71,17 +76,23 @@ fn agent() -> &'static ureq::Agent {
 }
 
 fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value> {
+    let (status, v) = post_json_status(url, body, headers)?;
+    if status >= 400 {
+        return Err(anyhow!("HTTP {status}"));
+    }
+    Ok(v)
+}
+
+/// The status and the JSON body, also for an error status (OAuth answers 400 / 428 while it waits).
+fn post_json_status(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<(u16, Value)> {
     let mut req = agent().post(url).header("Content-Type", "application/json");
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
     let mut resp = req.send_json(body)?;
     let status = resp.status().as_u16();
-    let v: Value = resp.body_mut().read_json()?;
-    if status >= 400 {
-        return Err(anyhow!("HTTP {status}"));
-    }
-    Ok(v)
+    let v: Value = resp.body_mut().read_json().unwrap_or(Value::Null);
+    Ok((status, v))
 }
 
 fn text(v: Option<&Value>) -> String {
@@ -128,13 +139,15 @@ fn is_ad(v: &Value) -> bool {
 fn from_video_renderer(r: &Value) -> Option<Video> {
     let id = r.get("videoId")?.as_str()?.to_string();
     let badges = r.get("badges").map(|b| b.to_string()).unwrap_or_default();
+    let title = Some(text(r.get("title"))).filter(|t| !t.is_empty()).unwrap_or_else(|| text(r.get("headline")));
     Some(Video {
         id,
-        title: text(r.get("title")),
+        title,
         channel: text(r.get("ownerText").or_else(|| r.get("longBylineText")).or_else(|| r.get("shortBylineText"))),
         channel_id: r
             .pointer("/ownerText/runs/0/navigationEndpoint/browseEndpoint/browseId")
             .or_else(|| r.pointer("/longBylineText/runs/0/navigationEndpoint/browseEndpoint/browseId"))
+            .or_else(|| r.pointer("/shortBylineText/runs/0/navigationEndpoint/browseEndpoint/browseId"))
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
@@ -225,8 +238,14 @@ fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
 fn collect_videos(v: &Value, out: &mut Vec<Video>) {
     match v {
         Value::Object(m) => {
-            let found = if let Some(r) = m.get("videoRenderer").or_else(|| m.get("compactVideoRenderer")) {
+            const RENDERERS: [&str; 6] = [
+                "videoRenderer", "compactVideoRenderer", "gridVideoRenderer",
+                "playlistVideoRenderer", "playlistPanelVideoRenderer", "videoWithContextRenderer",
+            ];
+            let found = if let Some(r) = RENDERERS.iter().find_map(|k| m.get(*k)) {
                 Some(from_video_renderer(r))
+            } else if let Some(t) = m.get("tileRenderer") {
+                Some(account::from_tile(t))
             } else {
                 m.get("lockupViewModel").map(from_lockup)
             };
@@ -245,6 +264,56 @@ fn collect_videos(v: &Value, out: &mut Vec<Video>) {
         Value::Array(a) => a.iter().for_each(|c| collect_videos(c, out)),
         _ => {}
     }
+}
+
+/// A page of videos and where the next one starts.
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct Feed {
+    pub videos: Vec<Video>,
+    pub continuation: Option<String>,
+}
+
+/// The last continuation token in a response (the desktop app's `walk_items` cases).
+fn continuation(v: &Value) -> Option<String> {
+    let mut last = None;
+    fn walk(v: &Value, last: &mut Option<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, c) in m {
+                    let found = match k.as_str() {
+                        "nextContinuationData" => c.get("continuation").and_then(Value::as_str).map(str::to_string),
+                        "continuationItemRenderer" => c
+                            .pointer("/continuationEndpoint/continuationCommand/token")
+                            .or_else(|| c.pointer("/button/buttonRenderer/command/continuationCommand/token"))
+                            .or_else(|| find(c, "continuationCommand").and_then(|x| x.get("token")))
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        "continuationItemViewModel" => c.get("continuationCommand").and_then(|x| find(x, "token")).and_then(Value::as_str).map(str::to_string),
+                        // UI chrome that repeats items or holds unrelated tokens
+                        "frameworkUpdates" | "topbar" | "header" | "engagementPanels" | "playerOverlays" | "menu" => continue,
+                        _ => {
+                            walk(c, last);
+                            continue;
+                        }
+                    };
+                    if found.is_some() {
+                        *last = found;
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|c| walk(c, last)),
+            _ => {}
+        }
+    }
+    walk(v, &mut last);
+    last
+}
+
+/// The videos of a response and its continuation.
+fn feed(r: &Value) -> Feed {
+    let mut videos = Vec::new();
+    collect_videos(r, &mut videos);
+    Feed { videos, continuation: continuation(r) }
 }
 
 fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
@@ -311,6 +380,57 @@ pub fn watch(video_id: &str) -> Result<Watch> {
     }
     w.related.retain(|v| v.id != video_id);
     Ok(w)
+}
+
+/// A Short as the feed gives it: only its id (title and channel come with `playback`).
+fn short(id: &str) -> Video {
+    Video { id: id.to_string(), thumbnail: format!("https://i.ytimg.com/vi/{id}/oar2.jpg"), ..Default::default() }
+}
+
+/// The ids of a `reel_watch_sequence` reply, once each, and where it goes on.
+fn reel_sequence(r: &Value) -> (Vec<String>, Option<String>) {
+    let mut ids: Vec<String> = Vec::new();
+    for e in r.get("entries").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(id) = e.pointer("/command/reelWatchEndpoint/videoId").and_then(Value::as_str) {
+            if !ids.iter().any(|x| x == id) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    let cont = r.pointer("/continuationEndpoint/continuationCommand/token").and_then(Value::as_str).map(str::to_string);
+    (ids, cont)
+}
+
+/// The Shorts player's feed, signed out (the desktop app's `innertube::shorts_feed`
+/// without the browser sign-in or a seed): the first page is the seedless Short
+/// YouTube picks and the sequence after it; `token` is the returned continuation.
+pub fn shorts_feed(token: Option<&str>) -> Result<Feed> {
+    let mut videos = Vec::new();
+    let seq = match token {
+        Some(t) => t.to_string(),
+        None => {
+            let body = json!({ "params": "CA8%3D", "disablePlayerResponse": true, "inputType": "REEL_WATCH_INPUT_TYPE_SEEDLESS" });
+            let r = web_call("reel/reel_item_watch", body)?;
+            let seq = r.get("sequenceContinuation").and_then(Value::as_str).ok_or_else(|| anyhow!("no Shorts sequence"))?.to_string();
+            if let Some(id) = r.pointer("/replacementEndpoint/reelWatchEndpoint/videoId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                videos.push(short(id));
+            }
+            seq
+        }
+    };
+    let r = match web_call("reel/reel_watch_sequence", json!({ "sequenceParams": seq })) {
+        Ok(r) => r,
+        // the seed alone still plays; the sequence is asked for again with the next page
+        Err(_) if !videos.is_empty() => return Ok(Feed { videos, continuation: Some(seq) }),
+        Err(e) => return Err(e),
+    };
+    let (ids, continuation) = reel_sequence(&r);
+    for id in ids {
+        if !videos.iter().any(|v| v.id == id) {
+            videos.push(short(&id));
+        }
+    }
+    Ok(Feed { videos, continuation })
 }
 
 fn playability_error(r: &Value) -> Option<anyhow::Error> {
@@ -498,6 +618,68 @@ pub extern "C" fn st_watch(video_id: *const c_char) -> *mut c_char {
     respond(arg(video_id).and_then(|id| watch(&id)))
 }
 
+/// The Shorts feed as `{"ok": Feed}`; `token` is null for the first page.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_shorts(token: *const c_char) -> *mut c_char {
+    let token = if token.is_null() { None } else { arg(token).ok() };
+    respond(shorts_feed(token.as_deref()))
+}
+
+/// Starts a sign-in: `{"ok": DeviceCode}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_login_start() -> *mut c_char {
+    respond(account::login_start())
+}
+
+/// Polls a sign-in: `{"ok": {"status": "pending" | "slow_down" | "denied" | "expired" | "approved", …}}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_login_poll(device_code: *const c_char) -> *mut c_char {
+    respond(arg(device_code).and_then(|c| account::login_poll(&c)))
+}
+
+/// A new access token: `{"ok": {"access_token", "expires_in"}}`, or `{"error": "revoked"}`
+/// when the grant is gone (signed out from the Google account).
+#[unsafe(no_mangle)]
+pub extern "C" fn st_refresh(refresh_token: *const c_char) -> *mut c_char {
+    respond(arg(refresh_token).and_then(|t| account::refresh(&t)))
+}
+
+/// The signed-in account: `{"ok": {"name", "handle", "avatar"}}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_account(access_token: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|t| account::account(&t)))
+}
+
+/// The account's home feed: `{"ok": Feed}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_home(access_token: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|t| account::home(&t)))
+}
+
+/// The account's subscriptions feed: `{"ok": Feed}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_subscriptions(access_token: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|t| account::subscriptions(&t)))
+}
+
+/// The next page of a signed-in feed or playlist: `{"ok": Feed}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_continue(access_token: *const c_char, token: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(token).and_then(|t| account::browse_continue(&a, &t))))
+}
+
+/// The account's playlists: `{"ok": [Playlist]}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_playlists(access_token: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|t| account::playlists(&t)))
+}
+
+/// One playlist as the account sees it (also WL and LL): `{"ok": PlaylistPage}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_playlist(access_token: *const c_char, playlist_id: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(playlist_id).and_then(|id| account::playlist(&a, &id))))
+}
+
 /// Frees a string returned by the functions above.
 #[unsafe(no_mangle)]
 pub extern "C" fn st_free(s: *mut c_char) {
@@ -523,6 +705,61 @@ mod tests {
         collect_videos(&r, &mut out);
         assert_eq!(out.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!((out[0].title.as_str(), out[0].channel.as_str(), out[0].length.as_str(), out[0].thumbnail.as_str()), ("First", "Chan", "1:02", "l"));
+    }
+
+    #[test]
+    fn collects_playlist_renderers_and_the_continuation() {
+        let r = json!({
+            "header": { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "not this" } } } },
+            "contents": [
+                { "playlistVideoRenderer": { "videoId": "p1", "title": { "runs": [{ "text": "One" }] },
+                    "shortBylineText": { "runs": [{ "text": "Chan", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCx" } } }] } } },
+                { "videoWithContextRenderer": { "videoId": "p2", "headline": { "runs": [{ "text": "Two" }] } } },
+                { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "next" } } } }
+            ]
+        });
+        let f = feed(&r);
+        assert_eq!(f.videos.iter().map(|v| (v.id.as_str(), v.title.as_str())).collect::<Vec<_>>(), [("p1", "One"), ("p2", "Two")]);
+        assert_eq!(f.videos[0].channel_id, "UCx");
+        assert_eq!(f.continuation.as_deref(), Some("next"));
+    }
+
+    #[test]
+    fn reads_a_shorts_sequence() {
+        let r = json!({
+            "entries": [
+                { "command": { "reelWatchEndpoint": { "videoId": "s1" } } },
+                { "command": { "reelWatchEndpoint": { "videoId": "s2" } } },
+                { "command": { "reelWatchEndpoint": { "videoId": "s1" } } },
+                { "command": { "browseEndpoint": { "browseId": "x" } } }
+            ],
+            "continuationEndpoint": { "continuationCommand": { "token": "more" } }
+        });
+        let (ids, cont) = reel_sequence(&r);
+        assert_eq!(ids, ["s1", "s2"]);
+        assert_eq!(cont.as_deref(), Some("more"));
+        assert_eq!(short("s1").thumbnail, "https://i.ytimg.com/vi/s1/oar2.jpg");
+    }
+
+    #[test]
+    #[ignore = "live network"]
+    fn live_shorts_and_sign_in_code() {
+        let code = account::login_start().unwrap();
+        assert!(!code.user_code.is_empty() && !code.device_code.is_empty(), "{code:?}");
+        assert!(code.verification_url.contains(&code.user_code.replace(' ', "+")), "{code:?}");
+        println!("sign-in code {} at {} (every {} s, {} s)", code.user_code, code.verification_url, code.interval, code.expires_in);
+        // the code isn't approved, so polling it waits
+        assert_eq!(account::login_poll(&code.device_code).unwrap(), account::LoginPoll::Pending);
+
+        let first = shorts_feed(None).unwrap();
+        assert!(first.videos.len() >= 5 && first.videos.iter().all(|v| v.id.len() == 11), "{first:?}");
+        assert!(first.continuation.is_some());
+        let more = shorts_feed(first.continuation.as_deref()).unwrap();
+        assert!(!more.videos.is_empty(), "{more:?}");
+        println!("{} Shorts, then {} more", first.videos.len(), more.videos.len());
+        let p = playback(&first.videos[0].id).unwrap();
+        assert!(p.hls_url.starts_with("https://"), "{p:?}");
+        println!("Short {}: {} / {} ({} s)", p.id, p.title, p.channel, p.seconds);
     }
 
     #[test]
