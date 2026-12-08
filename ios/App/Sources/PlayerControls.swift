@@ -248,7 +248,9 @@ struct PlayerControls: View {
 
     private func controls(_ size: CGSize) -> some View {
         ZStack {
-            Color.black.opacity(0.32).allowsHitTesting(false)
+            // the dimming covers the whole picture, also under the camera and a side status
+            // bar, where the buttons don't go
+            Color.black.opacity(0.32).allowsHitTesting(false).ignoresSafeArea(edges: fullscreen ? .all : .horizontal)
             VStack(spacing: 0) {
                 topRow
                 Spacer(minLength: 0)
@@ -364,16 +366,25 @@ struct PlayerControls: View {
         .padding(.bottom, fullscreen ? 16 : 10)
     }
 
-    /// The time over the seek bar while scrubbing (Android's `ScrubPreview`, without the
-    /// storyboard frame).
+    /// Over the seek bar while scrubbing (Android's `ScrubPreview`): the storyboard's
+    /// frame for that time, when the video has one, and the time.
     private func scrubTime(_ seconds: Double, width: CGFloat) -> some View {
         let frac = model.duration > 0 ? min(max(seconds / model.duration, 0), 1) : 0
-        let w: CGFloat = 120
+        let w: CGFloat = 170
         let x = min(max(width * frac - w / 2, 8), width - w - 8)
-        return Text(Self.time(seconds))
-            .font(.system(size: 15, weight: .semibold)).monospacedDigit()
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.6), radius: 3)
+        return VStack(spacing: 6) {
+            if let board = model.storyboard, let frame = board.frame(at: seconds, length: model.duration) {
+                StoryboardFrame(url: frame.url, rect: frame.rect)
+                    .frame(width: 160, height: 160 * CGFloat(board.height) / CGFloat(board.width))
+                    .background(.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.9), lineWidth: 1.5))
+            }
+            Text(Self.time(seconds))
+                .font(.system(size: 15, weight: .semibold)).monospacedDigit()
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.6), radius: 3)
+        }
             .frame(width: w)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             .offset(x: x, y: fullscreen ? -130 : -30)
@@ -694,5 +705,42 @@ private struct Choice: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// One frame of a storyboard sheet: the sheet is fetched once and kept while the app runs.
+private struct StoryboardFrame: View {
+    let url: URL
+    let rect: CGRect
+    /// the sheet fetched, for the URL it came from
+    @State private var sheet: (url: URL, image: UIImage)?
+
+    private static let cache = NSCache<NSURL, UIImage>()
+
+    var body: some View {
+        Group {
+            if let image = cropped {
+                Image(decorative: image, scale: 1).resizable()
+            } else {
+                Color.black
+            }
+        }
+        .task(id: url) {
+            if let cached = Self.cache.object(forKey: url as NSURL) {
+                sheet = (url, cached)
+                return
+            }
+            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) else { return }
+            Self.cache.setObject(image, forKey: url as NSURL)
+            if !Task.isCancelled { sheet = (url, image) }
+        }
+    }
+
+    /// The frame's part of the sheet (the last sheet can be shorter).
+    private var cropped: CGImage? {
+        // another sheet's picture would show the wrong frame
+        guard let sheet, sheet.url == url, let cg = sheet.image.cgImage else { return nil }
+        let r = rect.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        return r.isEmpty ? nil : cg.cropping(to: r)
     }
 }

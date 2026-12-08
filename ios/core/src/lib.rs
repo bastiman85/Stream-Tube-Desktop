@@ -72,6 +72,50 @@ pub struct Playback {
     /// the player response's caption tracks: the HLS manifest has only the uploaded ones,
     /// so the app draws them itself (`st_captions`)
     pub captions: Vec<captions::CaptionTrack>,
+    /// thumbnail sheets for the seek bar's scrub preview
+    pub storyboard: Option<Storyboard>,
+}
+
+/// One level of a video's storyboard: sheets of `cols` x `rows` frames of `width` x
+/// `height` pixels, a frame every `interval_ms` (0: spread over the length).
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Storyboard {
+    /// a sheet's URL, `$M` standing for the sheet's number
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+    pub count: u32,
+    pub cols: u32,
+    pub rows: u32,
+    pub interval_ms: u32,
+}
+
+/// The player response's storyboard spec, "base|level|level…" with each level
+/// "width#height#count#cols#rows#interval#name#sigh" (the desktop app's
+/// `parse_storyboard`); the level closest to 200 px wide, as the Android app picks.
+fn storyboard(r: &Value) -> Option<Storyboard> {
+    let spec = r.pointer("/storyboards/playerStoryboardSpecRenderer/spec")?.as_str()?;
+    let mut parts = spec.split('|');
+    let base = parts.next()?;
+    parts
+        .enumerate()
+        .filter_map(|(level, l)| {
+            let f: Vec<&str> = l.split('#').collect();
+            if f.len() < 8 {
+                return None;
+            }
+            Some(Storyboard {
+                url: base.replace("$L", &level.to_string()).replace("$N", f[6]) + "&sigh=" + f[7],
+                width: f[0].parse().ok()?,
+                height: f[1].parse().ok()?,
+                count: f[2].parse().ok()?,
+                cols: f[3].parse().ok()?,
+                rows: f[4].parse().ok()?,
+                interval_ms: f[5].parse().ok()?,
+            })
+        })
+        .filter(|s| s.width > 0 && s.height > 0 && s.count > 0 && s.cols > 0 && s.rows > 0)
+        .min_by_key(|s| s.width.abs_diff(200))
 }
 
 /// The content language and region of every Innertube call (Settings > General >
@@ -358,13 +402,19 @@ fn feed(r: &Value) -> Feed {
     Feed { videos, continuation: continuation(r) }
 }
 
-fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
+fn web_call(endpoint: &str, body: Value) -> Result<Value> {
+    web_call_as(None, endpoint, body)
+}
+
+/// `web_call`, as the signed-in account when given its (TV sign-in) access token.
+fn web_call_as(access_token: Option<&str>, endpoint: &str, mut body: Value) -> Result<Value> {
     body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": hl(), "gl": gl() } });
-    post_json(
-        &format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"),
-        &body,
-        &[("X-YouTube-Client-Name", "1"), ("X-YouTube-Client-Version", WEB_VERSION), ("Origin", "https://www.youtube.com")],
-    )
+    let auth = access_token.map(|t| format!("Bearer {t}"));
+    let mut headers = vec![("X-YouTube-Client-Name", "1"), ("X-YouTube-Client-Version", WEB_VERSION), ("Origin", "https://www.youtube.com")];
+    if let Some(auth) = &auth {
+        headers.push(("Authorization", auth));
+    }
+    post_json(&format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"), &body, &headers)
 }
 
 /// YouTube search, videos only.
@@ -691,6 +741,7 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<Playback> {
         is_live: r.pointer("/videoDetails/isLive").and_then(Value::as_bool).unwrap_or(false),
         hls_url,
         captions: captions::caption_tracks(&r),
+        storyboard: storyboard(&r),
     })
 }
 
@@ -836,8 +887,26 @@ pub extern "C" fn st_playlist(access_token: *const c_char, playlist_id: *const c
 /// A page of comments or replies: `{"ok": CommentPage}`; `token` is the watch page's
 /// `comments_token`, a page's `continuation` or a comment's `replies_token`.
 #[unsafe(no_mangle)]
-pub extern "C" fn st_comments(token: *const c_char) -> *mut c_char {
-    respond(arg(token).and_then(|t| comments::comments(&t)))
+pub extern "C" fn st_comments(token: *const c_char, access_token: *const c_char) -> *mut c_char {
+    let access = if access_token.is_null() { None } else { arg(access_token).ok().filter(|t| !t.is_empty()) };
+    respond(arg(token).and_then(|t| comments::comments(&t, access.as_deref())))
+}
+
+/// Likes, dislikes or takes back a reaction to a comment: a comment's `like_actions`,
+/// `unlike_actions`, `dislike_actions` or `undislike_actions` as a JSON array: `{"ok": null}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_comment_react(access_token: *const c_char, actions_json: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| {
+        let actions: Vec<String> = serde_json::from_str(&arg(actions_json)?)?;
+        comments::react(&a, &actions)
+    }))
+}
+
+/// Posts a comment (a page's `create_params`) or a reply (a comment's `reply_params`,
+/// `reply` non-zero): `{"ok": CommentPage}` with the new comment when YouTube returns it.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_comment_post(access_token: *const c_char, params: *const c_char, text: *const c_char, reply: i32) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(params).and_then(|p| arg(text).and_then(|t| comments::post(&a, &p, &t, reply != 0)))))
 }
 
 /// Likes, dislikes or clears the rating of a video for the account: `{"ok": null}`;
@@ -986,16 +1055,16 @@ mod tests {
         println!("Short {}: {} likes, {} comments", first.videos[0].id, w.likes, w.comment_count);
         assert!(w.comments_token.is_some() && !w.comment_count.is_empty() && !w.likes.is_empty(), "{w:?}");
         let w = watch("aqz-KE-bpKQ").unwrap();
-        let page = comments::comments(w.comments_token.as_deref().expect("comments token")).unwrap();
+        let page = comments::comments(w.comments_token.as_deref().expect("comments token"), None).unwrap();
         assert!(page.comments.len() >= 5, "{page:?}");
         // an author can come without a name (only the picture), so only most have one
         assert!(page.comments.iter().all(|c| !c.text.is_empty() && !c.author_avatar.is_empty()), "{page:?}");
         assert!(page.comments.iter().filter(|c| !c.author.is_empty()).count() * 2 > page.comments.len(), "{page:?}");
         assert!(page.continuation.is_some() && !page.count.is_empty(), "{page:?}");
-        let more = comments::comments(page.continuation.as_deref().unwrap()).unwrap();
+        let more = comments::comments(page.continuation.as_deref().unwrap(), None).unwrap();
         assert!(!more.comments.is_empty());
         let with_replies = page.comments.iter().chain(&more.comments).find(|c| c.replies_token.is_some()).expect("a comment with replies");
-        let replies = comments::comments(with_replies.replies_token.as_deref().unwrap()).unwrap();
+        let replies = comments::comments(with_replies.replies_token.as_deref().unwrap(), None).unwrap();
         assert!(!replies.comments.is_empty(), "{replies:?}");
         println!("{} comments; first: {:?}; {} replies to {}", page.count, page.comments[0], replies.comments.len(), with_replies.author);
 
@@ -1010,6 +1079,25 @@ mod tests {
     }
 
     #[test]
+    fn storyboard_spec() {
+        let spec = "https://i.ytimg.com/sb/ID/storyboard3_L$L/$N.jpg?sqp=X|48#27#100#10#10#0#default#rs$A|80#45#61#10#10#10000#M$M#rs$B|160#90#61#5#5#10000#M$M#rs$C";
+        let r = json!({ "storyboards": { "playerStoryboardSpecRenderer": { "spec": spec } } });
+        assert_eq!(
+            storyboard(&r),
+            Some(Storyboard {
+                url: "https://i.ytimg.com/sb/ID/storyboard3_L2/M$M.jpg?sqp=X&sigh=rs$C".into(),
+                width: 160,
+                height: 90,
+                count: 61,
+                cols: 5,
+                rows: 5,
+                interval_ms: 10000,
+            })
+        );
+        assert_eq!(storyboard(&json!({})), None);
+    }
+
+    #[test]
     #[ignore = "live network"]
     fn live_search_and_playback() {
         let found = search("big buck bunny").unwrap();
@@ -1021,6 +1109,12 @@ mod tests {
         println!("watch: {} | {} | {} | {} likes | {} related", w.views, w.date, w.subscribers, w.likes, w.related.len());
         let p = playback("aqz-KE-bpKQ").unwrap();
         assert!(p.hls_url.starts_with("https://"), "{p:?}");
+        let sb = p.storyboard.as_ref().expect("storyboard");
+        assert!(sb.url.contains("$M") && sb.url.contains("sigh=") && sb.interval_ms > 0, "{sb:?}");
+        // the first sheet is a picture
+        let sheet = agent().get(&sb.url.replace("$M", "0")).call().unwrap().body_mut().read_to_vec().unwrap();
+        assert!(sheet.starts_with(&[0xff, 0xd8]) || sheet.starts_with(b"RIFF"), "{} bytes", sheet.len());
+        println!("storyboard {}x{} {}x{} every {} ms: {} byte sheet", sb.width, sb.height, sb.cols, sb.rows, sb.interval_ms, sheet.len());
         println!("{} / {} -> {}", p.title, p.channel, &p.hls_url[..60.min(p.hls_url.len())]);
     }
 

@@ -2,32 +2,35 @@ import AVKit
 import SwiftUI
 
 /// The full watch page (Android `ui/screens/watch/WatchDetails.kt`): the player, then
-/// title, channel row, action pills, the comments teaser and related videos.
+/// title, channel row, action pills, the comments teaser and related videos. Sideways
+/// with room to spare (iPad, the iPhone Duo's inner screen) it has two columns, the
+/// player and the details beside the related videos, split at the fold when the Duo is
+/// half open; upright on a half open Duo the details start below the fold.
 struct WatchView: View {
     @EnvironmentObject private var model: PlayerModel
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.fold) private var fold
+    @Environment(\.sideBar) private var sideBar
     @State private var showDescription = false
     @State private var comments: CommentsTarget?
     @State private var drag: CGFloat = 0
 
+    /// the space on each side of the fold
+    private static let foldMargin: CGFloat = 16
+    /// upright on a half open Duo, the player's bottom edge (and the seek bar on it) stays
+    /// this far above the fold
+    private static let aboveFold: CGFloat = 36
+
     var body: some View {
         VStack(spacing: 0) {
             Color.black.frame(height: 0).background(Color.black.ignoresSafeArea(edges: .top))
-            playerArea
-            ZStack {
-                ScrollView {
-                    if let video = model.video {
-                        details(video)
-                    }
-                }
-                .scrollIndicators(.hidden)
-                // Android's comments panel: over the page under the player, which goes on playing
-                if let comments {
-                    CommentsPanel(target: comments) { withAnimation(.easeOut(duration: 0.2)) { self.comments = nil } }
-                        .id(comments.id)
-                        .transition(.move(edge: .bottom))
+            GeometryReader { g in
+                if verticalSizeClass != .compact && g.size.width > g.size.height {
+                    twoColumns(g)
+                } else {
+                    oneColumn(g)
                 }
             }
-            .clipped()
         }
         .onChange(of: model.video?.id) { comments = nil }
         .background(Theme.bg)
@@ -35,32 +38,119 @@ struct WatchView: View {
         .sheet(isPresented: $showDescription) { DescriptionSheet(watch: model.watch, video: model.video) }
     }
 
-    private var playerArea: some View {
+    /// Upright: the player, the details under it (below the fold on a half open Duo).
+    private func oneColumn(_ g: GeometryProxy) -> some View {
+        let fit = foldLayout(g)
+        // under a side status bar the picture is as wide as the screen: 16:9 of that
+        let wide: CGFloat? = sideBar.edge != nil && sideBar.inset > 0 ? (g.size.width + sideBar.inset) * 9 / 16 : nil
+        return VStack(spacing: 0) {
+            playerArea(height: fit.map { min($0.player, wide ?? $0.player) } ?? wide)
+            Color.black.frame(height: fit?.gap ?? 0)
+            page(related: true)
+        }
+    }
+
+    /// Sideways: the player and the details on the left, the related videos on the right,
+    /// at the fold on a half open Duo, else about 60/40.
+    private func twoColumns(_ g: GeometryProxy) -> some View {
+        let frame = g.frame(in: .global)
+        let split = fold.halfOpen && fold.window.width > 0
+            ? fold.window.width / 2 - frame.minX - Self.foldMargin
+            : g.size.width * 0.6
+        let left = min(max(split, 280), g.size.width - 240)
+        return HStack(alignment: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                playerArea(height: nil)
+                page(related: false)
+            }
+            .frame(width: left)
+            ScrollView {
+                if let related = model.watch?.related {
+                    relatedList(related)
+                } else {
+                    ProgressView().tint(Theme.text2).frame(maxWidth: .infinity).padding(.top, 32)
+                }
+            }
+            .scrollIndicators(.hidden)
+            .padding(.leading, fold.halfOpen ? Self.foldMargin * 2 : 0)
+            .underSideBar()
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// Upright on a half open Duo: the player's height, ending `aboveFold` over the fold
+    /// (lower than 16:9 when that would reach the fold; the picture then gets black bars
+    /// at the sides), and the black space under it down to `foldMargin` past the fold.
+    private func foldLayout(_ g: GeometryProxy) -> (player: CGFloat, gap: CGFloat)? {
+        guard fold.halfOpen, fold.window.height > 0 else { return nil }
+        let foldY = fold.window.height / 2 - g.frame(in: .global).minY
+        let player = min((g.size.width + sideBar.inset) * 9 / 16, foldY - Self.aboveFold)
+        // the fold far up (another app's window above?): the usual layout
+        guard player > 120 else { return nil }
+        return (player, foldY + Self.foldMargin - player)
+    }
+
+    /// The scrolling details, with the comments panel over them when open.
+    private func page(related: Bool) -> some View {
+        ZStack {
+            ScrollView {
+                if let video = model.video {
+                    details(video, related: related)
+                }
+            }
+            .scrollIndicators(.hidden)
+            // Android's comments panel: over the page under the player, which goes on playing
+            if let comments {
+                CommentsPanel(target: comments) { withAnimation(.easeOut(duration: 0.2)) { self.comments = nil } }
+                    .id(comments.id)
+                    .transition(.move(edge: .bottom))
+            }
+        }
+        .clipped()
+        .underSideBar()
+    }
+
+    private func relatedList(_ related: [Video]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(related) { v in
+                VideoCard(video: v) { model.open(v) }
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    /// The player: 16:9 at the page's width, or `height` high.
+    private func playerArea(height: CGFloat?) -> some View {
+        playerBox
+            .modifier(PlayerHeight(height: height))
+            .zIndex(1)
+            // pull the page down to shrink it to the mini player
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { drag = $0.translation.height }
+                    .onEnded { value in
+                        if value.translation.height > 120 || value.predictedEndTranslation.height > 400 {
+                            model.collapse()
+                        }
+                        withAnimation(.spring(duration: 0.25)) { drag = 0 }
+                    }
+            )
+    }
+
+    private var playerBox: some View {
         ZStack(alignment: .top) {
-            Color.black
+            // the picture reaches under a side status bar; the controls stay clear of it
+            Color.black.underSideBar()
             // in fullscreen the picture and controls are RootView's
             if !model.fullscreen {
-                PlayerSurface(model: model, fill: model.zoom)
+                PlayerSurface(model: model, fill: model.zoom).underSideBar()
                 PlayerControls(model: model, fullscreen: false, onCollapse: model.collapse)
             }
         }
-        .aspectRatio(16 / 9, contentMode: .fit)
-        .zIndex(1)
-        // pull the page down to shrink it to the mini player
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 20)
-                .onChanged { drag = $0.translation.height }
-                .onEnded { value in
-                    if value.translation.height > 120 || value.predictedEndTranslation.height > 400 {
-                        model.collapse()
-                    }
-                    withAnimation(.spring(duration: 0.25)) { drag = 0 }
-                }
-        )
     }
 
     @ViewBuilder
-    private func details(_ video: Video) -> some View {
+    private func details(_ video: Video, related showRelated: Bool) -> some View {
         let w = model.watch
         VStack(alignment: .leading, spacing: 0) {
             // title block: tap for the description
@@ -116,6 +206,9 @@ struct WatchView: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
             }
             .scrollIndicators(.hidden)
+            // a horizontal scroll view draws into the side safe area: keep its chips clear of
+            // the camera and a side status bar (the iPhone Duo's front screen)
+            .clipped()
 
             // comments teaser
             if let count = w?.comment_count, !count.isEmpty {
@@ -135,17 +228,27 @@ struct WatchView: View {
                 .padding(.horizontal, 12).padding(.vertical, 8)
             }
 
-            // related videos, the same cards as Home
-            if let related = w?.related {
-                LazyVStack(spacing: 0) {
-                    ForEach(related) { v in
-                        VideoCard(video: v) { model.open(v) }
-                    }
-                }
-                .padding(.top, 8)
+            // related videos, the same cards as Home (their own column when sideways)
+            if !showRelated {
+                EmptyView()
+            } else if let related = w?.related {
+                relatedList(related)
             } else {
                 ProgressView().tint(Theme.text2).frame(maxWidth: .infinity).padding(.top, 32)
             }
+        }
+    }
+}
+
+/// 16:9, or a set height at full width.
+private struct PlayerHeight: ViewModifier {
+    let height: CGFloat?
+
+    func body(content: Content) -> some View {
+        if let height {
+            content.frame(maxWidth: .infinity).frame(height: height)
+        } else {
+            content.aspectRatio(16 / 9, contentMode: .fit)
         }
     }
 }

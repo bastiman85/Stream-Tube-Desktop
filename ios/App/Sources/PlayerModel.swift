@@ -1,4 +1,5 @@
 import AVKit
+import CoreMotion
 import Combine
 import SwiftUI
 
@@ -41,6 +42,8 @@ final class PlayerModel: ObservableObject {
     /// the video's caption tracks (from the player response: the HLS manifest has only
     /// the uploaded ones) and the one on, drawn by `CaptionOverlay`
     @Published private(set) var captions: [CaptionTrack] = []
+    /// thumbnails for the scrub preview
+    @Published private(set) var storyboard: Storyboard?
     @Published private(set) var caption: CaptionTrack?
     /// the caption lines on screen now
     @Published private(set) var captionText: String?
@@ -167,6 +170,7 @@ final class PlayerModel: ObservableObject {
         qualities = []
         quality = 0
         captions = []
+        storyboard = nil
         caption = nil
         captionText = nil
         cues = CueTimeline()
@@ -197,6 +201,7 @@ final class PlayerModel: ObservableObject {
                     await loadAudio(asset, item: item, hls: p.hls_url)
                     guard !Task.isCancelled, video?.id == v.id else { return }
                     captions = p.captions
+                    storyboard = p.storyboard
                     player.replaceCurrentItem(with: item)
                     player.play()
                     if captionsWanted, let c = CaptionTrack.preferred(in: captions) { setCaption(c) }
@@ -362,21 +367,13 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    /// The audio tracks, with the original selected: every rendition of a dubbed video is
-    /// `DEFAULT=NO`, so AVPlayer would play the first one (Arabic) or the device
-    /// language's dub. The manifest's own subtitles are turned off: `CaptionOverlay`
-    /// draws the captions.
+    /// The audio tracks, with the original selected (`AudioChoice.selectOriginal`). The
+    /// manifest's own subtitles are turned off: `CaptionOverlay` draws the captions.
     private func loadAudio(_ asset: AVURLAsset, item: AVPlayerItem, hls: String) async {
-        async let tracks = try? Core.audioTracks(hls)
-        let group = try? await asset.loadMediaSelectionGroup(for: .audible)
-        let known = await tracks ?? []
-        if let legible = try? await asset.loadMediaSelectionGroup(for: .legible) { item.select(nil, in: legible) }
-        guard let group else { return }
-        let choices = await AudioChoice.list(group.options, tracks: known)
+        guard let (group, choices) = await AudioChoice.selectOriginal(asset, item: item, hls: hls) else { return }
         audibleGroup = group
         audioTracks = choices
         if let original = choices.first(where: \.original) {
-            item.select(original.option, in: group)
             audioTrack = original
         } else {
             let playing = item.currentMediaSelection.selectedMediaOption(in: group)
@@ -459,8 +456,46 @@ final class PlayerModel: ObservableObject {
     /// Turns the player sideways to fill the screen, or back upright.
     func setFullscreen(_ on: Bool) {
         withAnimation(.easeInOut(duration: 0.25)) { fullscreen = on }
+        // TODO: Modernization - this walks the app's scenes for the first one, which can be
+        // another window's on iPad; pass the watch page's own window scene in instead, and
+        // consider `prefersInterfaceOrientationLocked` (iOS 26+) for the sideways lock.
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: on ? .landscapeRight : .portrait)) { _ in }
+        guard on else {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+            return
+        }
+        // the way the phone is held, from gravity: with the rotation lock on the device
+        // orientation stays portrait, and a fixed side (`.landscapeRight`, or `.landscape`,
+        // which picks the same one) is upside down held the other way
+        Task { @MainActor in
+            let side = await Self.heldLandscape()
+            log("fullscreen by button: gravity x \(side.x), scene \(scene.effectiveGeometry.interfaceOrientation.rawValue) -> \(side.mask.rawValue)")
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: side.mask)) { [weak self] error in
+                Task { @MainActor in self?.log("geometry request failed: \(error.localizedDescription)") }
+            }
+        }
+    }
+
+    private static let motion = CMMotionManager()
+
+    /// Which landscape the phone is held in, from one gravity reading: the right edge up
+    /// (gravity toward -x) is landscapeRight, the left edge up landscapeLeft; lying flat
+    /// or upright, either.
+    private static func heldLandscape() async -> (x: Double, mask: UIInterfaceOrientationMask) {
+        guard motion.isDeviceMotionAvailable else { return (0, .landscape) }
+        let x: Double = await withCheckedContinuation { done in
+            var finished = false
+            motion.deviceMotionUpdateInterval = 1 / 30
+            motion.startDeviceMotionUpdates(to: .main) { data, _ in
+                guard !finished, let g = data?.gravity else { return }
+                finished = true
+                motion.stopDeviceMotionUpdates()
+                done.resume(returning: g.x)
+            }
+        }
+        if x < -0.5 { return (x, .landscapeRight) }
+        if x > 0.5 { return (x, .landscapeLeft) }
+        return (x, .landscape)
     }
 
     func skip(_ seconds: Double) {

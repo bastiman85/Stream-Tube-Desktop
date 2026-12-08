@@ -21,8 +21,13 @@ char *st_audio_tracks(const char *hls_url);
 void st_set_locale(const char *hl, const char *gl);
 
 // A page of comments or replies: the watch page's comments_token, a page's
-// continuation or a comment's replies_token.
-char *st_comments(const char *token);
+// continuation or a comment's replies_token. With an access token (else NULL) as
+// the account: its reactions and the commands to react, reply and post.
+char *st_comments(const char *token, const char *access_token);
+// A comment's like/unlike/dislike/undislike actions (a JSON array): {"ok": null}.
+char *st_comment_react(const char *access_token, const char *actions_json);
+// Posts a comment (create_params) or, reply != 0, a reply (reply_params): {"ok": CommentPage}.
+char *st_comment_post(const char *access_token, const char *params, const char *text, int reply);
 
 // Shorts feed; token is NULL for the first page, then the returned continuation.
 char *st_shorts(const char *token);

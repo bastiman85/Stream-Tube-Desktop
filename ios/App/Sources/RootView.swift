@@ -29,7 +29,10 @@ struct RootView: View {
     @EnvironmentObject private var model: PlayerModel
     @State private var tab = Tab.home
     @State private var searching = false
+    @State private var fold = Fold()
+    @State private var sideBar = SideBar()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         ZStack {
@@ -64,12 +67,13 @@ struct RootView: View {
 
             // Android's fullscreen: the player alone, sideways, over everything
             if model.fullscreen && model.video != nil {
+                // the picture fills the screen; the controls stay inside the safe area, clear
+                // of the camera (the iPhone Duo's front screen has it in the corner)
                 ZStack {
-                    Color.black
-                    PlayerSurface(model: model, fill: model.zoom)
+                    Color.black.ignoresSafeArea()
+                    PlayerSurface(model: model, fill: model.zoom).ignoresSafeArea()
                     PlayerControls(model: model, fullscreen: true)
                 }
-                .ignoresSafeArea()
                 .statusBarHidden()
                 .persistentSystemOverlays(.hidden)
                 .transition(.opacity)
@@ -80,11 +84,18 @@ struct RootView: View {
                 })
             }
         }
+        .environment(\.fold, fold)
+        .environment(\.sideBar, sideBar)
+        .background(HingeReader(halfOpen: $fold.halfOpen))
+        .background(SideBarReader(sideBar: $sideBar).ignoresSafeArea())
         .background(
-            // turning the phone sideways while watching goes fullscreen, upright leaves it
+            // turning the phone sideways while watching goes fullscreen, upright leaves it;
+            // with room for the page beside the video (iPad, the iPhone Duo's inner screen)
+            // the watch page goes to two columns instead
             GeometryReader { g in
-                Color.clear.onChange(of: g.size.width > g.size.height) { _, landscape in
-                    if landscape && model.expanded && model.video != nil && !model.fullscreen {
+                Color.clear.onChange(of: g.size, initial: true) { _, size in fold.window = size }
+                .onChange(of: g.size.width > g.size.height) { _, landscape in
+                    if landscape && verticalSizeClass == .compact && model.expanded && model.video != nil && !model.fullscreen {
                         withAnimation(.easeInOut(duration: 0.25)) { model.fullscreen = true }
                     } else if !landscape && model.fullscreen {
                         withAnimation(.easeInOut(duration: 0.25)) { model.fullscreen = false }
@@ -144,4 +155,117 @@ struct MainTopBar: View {
         .frame(height: 56)
         .sheet(isPresented: $showSettings) { SettingsSheet() }
     }
+}
+
+/// Where the iPhone Duo's inner screen folds: half open (on a table, or held like a laptop
+/// or a book) or not, and the window's size, whose middle the fold runs through.
+struct Fold: Equatable {
+    var halfOpen = false
+    var window: CGSize = .zero
+}
+
+extension EnvironmentValues {
+    @Entry var fold = Fold()
+}
+
+/// Reads the hinge with `UIHingeInteraction` (iOS 27.1; earlier systems and devices
+/// without a hinge never report it half open).
+struct HingeReader: UIViewRepresentable {
+    @Binding var halfOpen: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        if #available(iOS 27.1, *) {
+            v.addInteraction(UIHingeInteraction { _, update in
+                halfOpen = update.hinge?.status == .partiallyOpen
+            })
+        }
+        return v
+    }
+
+    func updateUIView(_ v: UIView, context: Context) {}
+}
+
+/// The system's vertical status bar (iOS 27.1: the iPhone Duo's front screen, and its
+/// inner screen sideways): the edge it is on and how wide it is. Video and feeds reach
+/// under it; buttons stay clear of it, and of the camera in it.
+struct SideBar: Equatable {
+    var edge: HorizontalEdge?
+    var inset: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    @Entry var sideBar = SideBar()
+}
+
+extension View {
+    /// Reaches under the vertical status bar, where there is one.
+    func underSideBar() -> some View {
+        modifier(UnderSideBar())
+    }
+}
+
+private struct UnderSideBar: ViewModifier {
+    @Environment(\.sideBar) private var sideBar
+
+    func body(content: Content) -> some View {
+        content.ignoresSafeArea(.container, edges: sideBar.edge == .leading ? .leading : sideBar.edge == .trailing ? .trailing : [])
+    }
+}
+
+/// Reads the vertical bar's edge (`verticalBarEdge`) and the window's inset on that edge
+/// from a view spanning the window.
+struct SideBarReader: UIViewRepresentable {
+    @Binding var sideBar: SideBar
+
+    final class Probe: UIView {
+        var report: (SideBar) -> Void = { _ in }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            if #available(iOS 27.1, *) {
+                registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: Probe, _) in self.update() }
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            update()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            update()
+        }
+
+        func update() {
+            var bar = SideBar()
+            if #available(iOS 27.1, *) {
+                let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+                switch traitCollection.verticalBarEdge {
+                case .leading:
+                    bar = SideBar(edge: .leading, inset: rtl ? safeAreaInsets.right : safeAreaInsets.left)
+                case .trailing:
+                    bar = SideBar(edge: .trailing, inset: rtl ? safeAreaInsets.left : safeAreaInsets.right)
+                default:
+                    break
+                }
+            }
+            report(bar)
+        }
+    }
+
+    func makeUIView(context: Context) -> Probe {
+        let v = Probe()
+        v.report = { bar in
+            DispatchQueue.main.async { if sideBar != bar { sideBar = bar } }
+        }
+        return v
+    }
+
+    func updateUIView(_ v: Probe, context: Context) {}
 }

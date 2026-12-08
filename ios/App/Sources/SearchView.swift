@@ -46,15 +46,12 @@ struct SearchView: View {
                 } else if let error {
                     ContentUnavailableView("Couldn't search", systemImage: "exclamationmark.triangle", description: Text(error))
                 } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(results) { v in
-                            VideoCard(video: v) { model.open(v) }
-                        }
-                    }
+                    VideoGrid(videos: results)
                     .padding(.top, 8)
                 }
             }
             .scrollDismissesKeyboard(.immediately)
+            .underSideBar()
         }
         .background(Theme.bg)
         .onAppear { focused = true }

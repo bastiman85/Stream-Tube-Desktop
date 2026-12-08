@@ -38,6 +38,9 @@ struct HomeView: View {
                 .padding(.horizontal, 12)
             }
             .scrollIndicators(.hidden)
+            // a horizontal scroll view draws into the side safe area: keep its chips clear of
+            // the camera and a side status bar (the iPhone Duo's front screen)
+            .clipped()
             .padding(.bottom, 8)
 
             if chip == 0 && account.signedIn {
@@ -60,11 +63,7 @@ struct HomeView: View {
     private var searchFeed: some View {
         ScrollView {
             if let videos = feeds[chip] {
-                LazyVStack(spacing: 0) {
-                    ForEach(videos) { v in
-                        VideoCard(video: v) { model.open(v) }
-                    }
-                }
+                VideoGrid(videos: videos)
             } else if let error {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {
@@ -72,6 +71,7 @@ struct HomeView: View {
             }
         }
         .refreshable { await load(force: true) }
+        .underSideBar()
     }
 
     private func load(force: Bool) async {

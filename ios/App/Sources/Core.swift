@@ -47,6 +47,17 @@ struct Comment: Decodable, Identifiable, Hashable {
     let is_creator: Bool
     let is_pinned: Bool
     let hearted: Bool
+    /// the account's reaction: "like", "dislike" or "" (signed in only)
+    let reaction: String
+    /// the like count with the account's like in it
+    let likes_liked: String
+    /// `Core.commentReact`'s commands per button (signed in only; empty: no such button)
+    let like_actions: [String]
+    let unlike_actions: [String]
+    let dislike_actions: [String]
+    let undislike_actions: [String]
+    /// what a reply is posted with (signed in only)
+    let reply_params: String?
 }
 
 /// A page of comments or replies (ios/core `comments::CommentPage`).
@@ -54,6 +65,8 @@ struct CommentPage: Decodable {
     let count: String
     let comments: [Comment]
     let continuation: String?
+    /// what a new comment is posted with (signed in, on a video's first page)
+    let create_params: String?
 }
 
 /// A playback reported to the watch history (ios/core `tracking::Tracker`), handed back
@@ -90,6 +103,31 @@ struct Playback: Decodable {
     let hls_url: String
     /// the video's caption tracks (the player draws them: `Core.captions`)
     let captions: [CaptionTrack]
+    /// thumbnail sheets for the seek bar's scrub preview
+    let storyboard: Storyboard?
+}
+
+/// A video's storyboard (ios/core `Storyboard`): sheets of `cols` x `rows` frames of
+/// `width` x `height` pixels, one every `interval_ms` (0: spread over the length).
+struct Storyboard: Decodable, Equatable {
+    /// a sheet's URL, `$M` standing for the sheet's number
+    let url: String
+    let width: Int
+    let height: Int
+    let count: Int
+    let cols: Int
+    let rows: Int
+    let interval_ms: Int
+
+    /// The sheet and the frame's pixel rectangle in it for a time.
+    func frame(at seconds: Double, length: Double) -> (url: URL, rect: CGRect)? {
+        let i = interval_ms > 0 ? Int(seconds * 1000) / interval_ms : length > 0 ? Int(seconds / length * Double(count)) : 0
+        let index = min(max(i, 0), count - 1)
+        let perSheet = cols * rows
+        let within = index % perSheet
+        guard let url = URL(string: url.replacingOccurrences(of: "$M", with: String(index / perSheet))) else { return nil }
+        return (url, CGRect(x: within % cols * width, y: within / cols * height, width: width, height: height))
+    }
 }
 
 /// A caption track of a video (ios/core `captions::CaptionTrack`).
@@ -277,8 +315,31 @@ enum Core {
 
     /// A page of comments or replies: a watch page's `comments_token`, a page's
     /// `continuation` or a comment's `replies_token`.
-    static func comments(_ token: String) async throws -> CommentPage {
-        try await Task.detached(priority: .userInitiated) { try decode(token.withCString { st_comments($0) }) }.value
+    /// With the account's access token they carry its reactions and the commands to
+    /// react, reply and post.
+    static func comments(_ token: String, as accessToken: String? = nil) async throws -> CommentPage {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(token.withCString { t in (accessToken ?? "").withCString { st_comments(t, $0) } })
+        }.value
+    }
+
+    /// Likes, dislikes or takes back a reaction to a comment (one of its `*_actions`).
+    static func commentReact(_ accessToken: String, actions: [String]) async throws {
+        let json = String(decoding: try JSONEncoder().encode(actions), as: UTF8.self)
+        try await Task.detached(priority: .userInitiated) {
+            try checkEmpty(accessToken.withCString { a in json.withCString { st_comment_react(a, $0) } })
+        }.value
+    }
+
+    /// Posts a comment (a page's `create_params`) or a reply (a comment's `reply_params`):
+    /// the new comment, when YouTube's answer has it.
+    static func commentPost(_ accessToken: String, params: String, text: String, reply: Bool) async throws -> [Comment] {
+        try await Task.detached(priority: .userInitiated) {
+            let page: CommentPage = try decode(accessToken.withCString { a in
+                params.withCString { p in text.withCString { st_comment_post(a, p, $0, reply ? 1 : 0) } }
+            })
+            return page.comments
+        }.value
     }
 
     // ---- sign-in and the signed-in account ----

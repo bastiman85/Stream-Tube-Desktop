@@ -32,6 +32,16 @@ Core tests, including a live one against YouTube:
 cargo test --manifest-path ios/core/Cargo.toml -- --include-ignored
 ```
 
+## Install without Xcode
+
+`.github/workflows/ios.yml` builds the app unsigned on GitHub's runners: an IPA
+(`StreamTube-<version>-ios-unsigned.ipa`) and an AltStore source (`altstore-source.json`,
+written by `ios/altstore-source.sh`). A release carries both. Sign it on your side with
+[AltStore](https://altstore.io) or [SideStore](https://sidestore.io) and a free Apple ID
+(the signature lasts 7 days and they renew it; 3 apps at a time), or add the source
+`https://github.com/<owner>/<repo>/releases/latest/download/altstore-source.json` to get
+updates there.
+
 ## Works in the simulator
 
 Laid out like the Android app (`Android/StreamTube-Android`: shell, `VideoCard`,
@@ -56,14 +66,19 @@ watch page, classic mini player, search), in its dark and light palettes:
 - Shorts: a vertical pager, each Short on its own looped player, playing only while on
   screen (the main player pauses), more loaded as the end nears; Android's action rail
   on the right: Like with the count and Dislike (on the account, signed in), Comments
-  with the count, Share
+  with the count, Share; a Short plays its original audio track and, signed in, is
+  reported to the watch history like a video
 - comments in a panel over the Short, and under the player on the watch page: more as
-  you scroll, replies a tap away (reading only: no reactions or replying yet)
+  you scroll, replies a tap away (reading only: YouTube answers HTTP 400 to the TV
+  sign-in on its WEB client, so liking, replying and posting need a browser session like
+  the desktop app's; `core/src/comments.rs` and the panel have the parts for it, shown only
+  when YouTube sends the commands)
 - the player is the Android app's (`PlayerControls.kt`, `Seekbar.kt`,
   `PlayerSettingsSheet.kt`), drawn over an `AVPlayerLayer`: tap to show or hide (hidden
   after 3 s while playing), double tap left or right to seek 10 s (more taps add more),
   hold for 2x, previous / play / next, the seek bar on the video's edge with the scrub
-  time, autoplay switch, captions, and a settings sheet with quality (the HLS variants),
+  time and the storyboard's frame for it (the player response's storyboard spec, the level
+  closest to 200 px wide, as the Android app picks), autoplay switch, captions, and a settings sheet with quality (the HLS variants),
   speed, captions, audio track, loop, zoom to fill and a sleep timer; fullscreen turns the
   phone sideways (or turn it yourself), upright leaves it
 - dubbed videos play their original audio: YouTube lists every dub in the HLS manifest with
@@ -92,6 +107,14 @@ watch page, classic mini player, search), in its dark and light palettes:
   Downloads has the default quality, audio only and Wi-Fi only (`NWPathMonitor`). The
   iOS and Android VR clients' stream URLs stop after the first MB without a PO token;
   the visionOS client's don't
+- iPhone Duo and iPad: the feeds in two columns or more (`VideoGrid`); the watch page in
+  two columns sideways, split at the fold when the Duo is half open (`UIHingeInteraction`),
+  and upright on a half open Duo the player ends above the fold and the details start
+  below it; video and feeds reach under the Duo's vertical status bar
+  (`verticalBarEdge`) while buttons stay clear of it and the camera; turning the phone
+  sideways goes fullscreen only where the height is compact, and the fullscreen button
+  picks the side the phone is held in from gravity (the rotation lock keeps the device
+  orientation upright)
 - Now Playing on the lock screen and in the Dynamic Island (title, channel,
   thumbnail, position), and playback goes on with the screen locked or the app
   in the background (`UIBackgroundModes: audio`)
@@ -115,4 +138,4 @@ Silent test runs in the simulator (debug builds):
 Settings beyond the account, history, likes and subscribing, Shorts' like and comment
 rail, channel avatars on the TV feeds' cards (the desktop app looks them up), comments,
 search suggestions and filters, the ⋮ menu's actions, quality choice, a caption style
-setting, the original audio in Shorts (their player doesn't pick an audio track), an unsigned IPA in CI.
+setting.

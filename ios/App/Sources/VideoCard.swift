@@ -81,3 +81,21 @@ struct DurationBadge: View {
         }
     }
 }
+
+/// Video cards in as many columns as fit (YouTube's tablet grid): one on a phone, two on
+/// the iPhone Duo's inner screen, two or three on an iPad.
+struct VideoGrid: View {
+    let videos: [Video]
+    /// a card came on screen (to load more near the end)
+    var onAppear: (Video) -> Void = { _ in }
+    @EnvironmentObject private var model: PlayerModel
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)], spacing: 0) {
+            ForEach(videos) { v in
+                VideoCard(video: v) { model.open(v) }
+                    .onAppear { onAppear(v) }
+            }
+        }
+    }
+}

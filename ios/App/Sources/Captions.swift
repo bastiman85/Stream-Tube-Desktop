@@ -85,6 +85,22 @@ struct AudioChoice: Identifiable, Equatable {
         }
         return out.filter(\.original) + out.filter { !$0.original }
     }
+
+    /// Selects the original audio track on an item before it plays: every rendition of a
+    /// dubbed video is `DEFAULT=NO`, so AVPlayer would play the first one (Arabic) or the
+    /// device language's dub. Also turns the manifest's own subtitles off. Returns the
+    /// audio group and its choices (nil without an audio group).
+    @MainActor
+    static func selectOriginal(_ asset: AVURLAsset, item: AVPlayerItem, hls: String) async -> (group: AVMediaSelectionGroup, choices: [AudioChoice])? {
+        async let tracks = try? Core.audioTracks(hls)
+        let group = try? await asset.loadMediaSelectionGroup(for: .audible)
+        let known = await tracks ?? []
+        if let legible = try? await asset.loadMediaSelectionGroup(for: .legible) { item.select(nil, in: legible) }
+        guard let group else { return nil }
+        let choices = await list(group.options, tracks: known)
+        if let original = choices.first(where: \.original) { item.select(original.option, in: group) }
+        return (group, choices)
+    }
 }
 
 /// The captions over the video (YouTube's style): white text on a see-through black box

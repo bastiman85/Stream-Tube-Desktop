@@ -61,6 +61,9 @@ struct LibraryView: View {
                 .padding(.horizontal, 12)
             }
             .scrollIndicators(.hidden)
+            // a horizontal scroll view draws into the side safe area: keep its chips clear of
+            // the camera and a side status bar (the iPhone Duo's front screen)
+            .clipped()
         } else if own.isEmpty {
             Text("Playlists you make or save will show up here.")
                 .font(.system(size: 14)).foregroundStyle(Theme.text2).padding(.horizontal, 16).padding(.vertical, 12)
@@ -74,6 +77,9 @@ struct LibraryView: View {
                 .padding(.horizontal, 12)
             }
             .scrollIndicators(.hidden)
+            // a horizontal scroll view draws into the side safe area: keep its chips clear of
+            // the camera and a side status bar (the iPhone Duo's front screen)
+            .clipped()
         }
         Spacer().frame(height: 12)
         LibraryLink(icon: "clock.arrow.circlepath", label: "History", detail: nil) { HistoryView() }
@@ -109,6 +115,9 @@ struct LibraryView: View {
                 .padding(.horizontal, 12)
             }
             .scrollIndicators(.hidden)
+            // a horizontal scroll view draws into the side safe area: keep its chips clear of
+            // the camera and a side status bar (the iPhone Duo's front screen)
+            .clipped()
         }
         Spacer().frame(height: 8)
     }
@@ -431,12 +440,7 @@ struct VideoFeed: View {
                 if videos.isEmpty {
                     ContentUnavailableView(empty, systemImage: "play.rectangle")
                 } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(videos) { v in
-                            VideoCard(video: v) { model.open(v) }
-                                .onAppear { list.more(after: v) }
-                        }
-                    }
+                    VideoGrid(videos: videos) { list.more(after: $0) }
                 }
             } else if let error = list.error {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
@@ -445,5 +449,6 @@ struct VideoFeed: View {
             }
         }
         .refreshable { await list.reload() }
+        .underSideBar()
     }
 }

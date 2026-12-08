@@ -69,6 +69,7 @@ struct ShortsView: View {
         }
         .sheet(item: $comments) { target in
             CommentsPanel(target: target)
+                .environmentObject(account)
                 .presentationDetents([.fraction(0.72), .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Theme.bg)
@@ -163,6 +164,7 @@ private struct ShortPage: View {
     let onRate: (Rating) -> Void
     let onComments: (CommentsTarget) -> Void
     @StateObject private var short = ShortPlayer()
+    @EnvironmentObject private var account: Account
     @State private var tapIcon: String?
 
     var body: some View {
@@ -196,9 +198,10 @@ private struct ShortPage: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { toggle() }
+        .onAppear { short.attach(account) }
         .onChange(of: near, initial: true) { _, near in if near { short.prepare(video.id) } }
         .onChange(of: active, initial: true) { _, active in
-            if active { short.play(video.id) } else { short.pause() }
+            if active { short.play(video.id) } else { short.leave() }
         }
         .task(id: tapIcon) {
             guard tapIcon != nil else { return }
@@ -264,7 +267,8 @@ private struct ShortPage: View {
     }
 }
 
-/// A Short's own player: the HLS stream from `Core.playback`, looped.
+/// A Short's own player: the HLS stream from `Core.playback`, looped, in its original
+/// audio track, reported to the watch history like the main player.
 @MainActor
 final class ShortPlayer: ObservableObject {
     let player = AVPlayer()
@@ -284,6 +288,8 @@ final class ShortPlayer: ObservableObject {
     private var wantsPlay = false
     private var loading: Task<Void, Never>?
     private var bag = Set<AnyCancellable>()
+    private var history: HistoryReporter?
+    private var timeObserver: Any?
 
     init() {
         player.actionAtItemEnd = .none
@@ -297,14 +303,27 @@ final class ShortPlayer: ObservableObject {
                 guard let self else { return }
                 self.playing = status == .playing
                 if status == .playing { self.started = true }
+                let position = self.player.currentTime().seconds
+                if status == .playing, let id = self.loaded {
+                    let length = self.player.currentItem?.duration.seconds ?? 0
+                    self.history?.begin(id, position: position, length: length.isFinite ? length : 0)
+                }
+                self.history?.tick(position, playing: status == .playing)
             }
             .store(in: &bag)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.history?.tick(time.seconds, playing: self.player.timeControlStatus == .playing)
+            }
+        }
         // loop: back to the start at the end
         NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] note in
                 guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
                 self.player.seek(to: .zero)
+                self.history?.seeked(to: 0)
                 if self.wantsPlay { self.player.play() }
             }
             .store(in: &bag)
@@ -324,9 +343,14 @@ final class ShortPlayer: ObservableObject {
             do {
                 let p = try await Core.playback(id)
                 guard !Task.isCancelled, let url = URL(string: p.hls_url) else { return }
+                let asset = AVURLAsset(url: url)
+                let item = AVPlayerItem(asset: asset)
+                // the original audio track, chosen before playing, so a dub never starts
+                _ = await AudioChoice.selectOriginal(asset, item: item, hls: p.hls_url)
+                guard !Task.isCancelled else { return }
                 title = p.title
                 channel = p.channel
-                player.replaceCurrentItem(with: AVPlayerItem(url: url))
+                player.replaceCurrentItem(with: item)
                 if wantsPlay { player.play() }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
@@ -341,12 +365,24 @@ final class ShortPlayer: ObservableObject {
         }
     }
 
+    /// Reports to this account's watch history from now on.
+    func attach(_ account: Account) {
+        if history == nil { history = HistoryReporter(account: account) }
+    }
+
     /// The page came on screen: from the start, as YouTube does.
     func play(_ id: String) {
         wantsPlay = true
         prepare(id)
         player.seek(to: .zero)
+        history?.seeked(to: 0)
         player.play()
+    }
+
+    /// The page left the screen: paused, and its last report sent.
+    func leave() {
+        pause()
+        history?.finish(at: player.currentItem == nil ? nil : player.currentTime().seconds)
     }
 
     func resume() {
