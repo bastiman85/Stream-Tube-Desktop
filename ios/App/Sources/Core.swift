@@ -1,13 +1,35 @@
 import Foundation
 
-/// A search result (ios/core `Video`).
+/// A video card (ios/core `Video`).
 struct Video: Decodable, Identifiable, Hashable {
     let id: String
     let title: String
     let channel: String
+    let channel_id: String
+    let avatar: String
     let length: String
     let views: String
+    let published: String
     let thumbnail: String
+    let is_live: Bool
+
+    /// The card's meta line, `channel • 1.2M views • 3 days ago` (Android `util/Format.kt`).
+    var meta: String { [channel, views, published].filter { !$0.isEmpty }.joined(separator: " • ") }
+}
+
+/// The watch page around the player (ios/core `Watch`).
+struct Watch: Decodable {
+    let title: String
+    let views: String
+    let date: String
+    let likes: String
+    let channel: String
+    let channel_id: String
+    let avatar: String
+    let subscribers: String
+    let description: String
+    let comment_count: String
+    let related: [Video]
 }
 
 /// What to play (ios/core `Playback`).
@@ -41,14 +63,14 @@ enum Core {
     }
 
     static func search(_ query: String) async throws -> [Video] {
-        try await Task.detached(priority: .userInitiated) {
-            try decode(query.withCString { st_search($0) })
-        }.value
+        try await Task.detached(priority: .userInitiated) { try decode(query.withCString { st_search($0) }) }.value
+    }
+
+    static func watch(_ id: String) async throws -> Watch {
+        try await Task.detached(priority: .userInitiated) { try decode(id.withCString { st_watch($0) }) }.value
     }
 
     static func playback(_ id: String) async throws -> Playback {
-        try await Task.detached(priority: .userInitiated) {
-            try decode(id.withCString { st_playback($0) })
-        }.value
+        try await Task.detached(priority: .userInitiated) { try decode(id.withCString { st_playback($0) }) }.value
     }
 }

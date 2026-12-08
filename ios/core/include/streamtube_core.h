@@ -6,3 +6,4 @@
 char *st_search(const char *query);
 char *st_playback(const char *video_id);
 void st_free(char *s);
+char *st_watch(const char *video_id);

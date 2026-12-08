@@ -18,14 +18,34 @@ const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleW
 const IOS_VERSION: &str = "20.10.4";
 const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq, Default)]
 pub struct Video {
     pub id: String,
     pub title: String,
     pub channel: String,
+    pub channel_id: String,
+    pub avatar: String,
     pub length: String,
     pub views: String,
+    pub published: String,
     pub thumbnail: String,
+    pub is_live: bool,
+}
+
+/// The watch page around the player (the desktop app's `innertube::watch_next`).
+#[derive(Serialize, Debug, Clone, Default)]
+pub struct Watch {
+    pub title: String,
+    pub views: String,
+    pub date: String,
+    pub likes: String,
+    pub channel: String,
+    pub channel_id: String,
+    pub avatar: String,
+    pub subscribers: String,
+    pub description: String,
+    pub comment_count: String,
+    pub related: Vec<Video>,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -69,37 +89,155 @@ fn text(v: Option<&Value>) -> String {
     if let Some(s) = v.get("simpleText").and_then(Value::as_str) {
         return s.to_string();
     }
+    if let Some(s) = v.get("content").and_then(Value::as_str) {
+        return s.to_string();
+    }
     v.get("runs")
         .and_then(Value::as_array)
         .map(|runs| runs.iter().filter_map(|r| r.get("text").and_then(Value::as_str)).collect())
         .unwrap_or_default()
 }
 
-/// Every `videoRenderer` in a response, in order (search results nest them in
-/// sections and shelves).
+fn https(u: &str) -> String {
+    if u.starts_with("//") { format!("https:{u}") } else { u.to_string() }
+}
+
+/// The largest of a `thumbnails` / `sources` list.
+fn best_thumb(v: Option<&Value>) -> String {
+    let Some(v) = v else { return String::new() };
+    let list = v.get("thumbnails").or_else(|| v.get("sources")).and_then(Value::as_array);
+    list.and_then(|l| l.iter().max_by_key(|t| t.get("width").and_then(Value::as_u64).unwrap_or(0)))
+        .and_then(|t| t.get("url"))
+        .and_then(Value::as_str)
+        .map(https)
+        .unwrap_or_default()
+}
+
+fn find<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(m) => m.get(key).or_else(|| m.values().find_map(|c| find(c, key))),
+        Value::Array(a) => a.iter().find_map(|c| find(c, key)),
+        _ => None,
+    }
+}
+
+fn is_ad(v: &Value) -> bool {
+    find(v, "adClientParams").is_some() || find(v, "adSlotRenderer").is_some()
+}
+
+fn from_video_renderer(r: &Value) -> Option<Video> {
+    let id = r.get("videoId")?.as_str()?.to_string();
+    let badges = r.get("badges").map(|b| b.to_string()).unwrap_or_default();
+    Some(Video {
+        id,
+        title: text(r.get("title")),
+        channel: text(r.get("ownerText").or_else(|| r.get("longBylineText")).or_else(|| r.get("shortBylineText"))),
+        channel_id: r
+            .pointer("/ownerText/runs/0/navigationEndpoint/browseEndpoint/browseId")
+            .or_else(|| r.pointer("/longBylineText/runs/0/navigationEndpoint/browseEndpoint/browseId"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        avatar: best_thumb(
+            r.pointer("/channelThumbnailSupportedRenderers/channelThumbnailWithLinkRenderer/thumbnail")
+                .or_else(|| r.get("channelThumbnail")),
+        ),
+        length: text(r.get("lengthText")),
+        views: text(r.get("shortViewCountText")),
+        published: text(r.get("publishedTimeText")),
+        thumbnail: best_thumb(r.get("thumbnail")),
+        is_live: badges.contains("BADGE_STYLE_TYPE_LIVE_NOW"),
+    })
+}
+
+/// Modern `lockupViewModel` cards (related videos, home): the desktop app's `parse_lockup`, videos only.
+fn from_lockup(l: &Value) -> Option<Video> {
+    if is_ad(l) {
+        return None;
+    }
+    let ctype = l.get("contentType").and_then(Value::as_str).unwrap_or("");
+    if !matches!(ctype, "LOCKUP_CONTENT_TYPE_VIDEO" | "LOCKUP_CONTENT_TYPE_MUSIC") {
+        return None;
+    }
+    let id = l.get("contentId")?.as_str()?.to_string();
+    let meta = l.pointer("/metadata/lockupMetadataViewModel")?;
+    let thumb_vm = l.pointer("/contentImage/thumbnailViewModel");
+    let mut v = Video {
+        id,
+        title: meta.pointer("/title/content").and_then(Value::as_str).unwrap_or_default().to_string(),
+        thumbnail: best_thumb(thumb_vm.and_then(|t| t.get("image"))),
+        avatar: best_thumb(meta.pointer("/image/decoratedAvatarViewModel/avatar/avatarViewModel/image")),
+        ..Default::default()
+    };
+    if let Some(t) = thumb_vm {
+        let mut badges = Vec::new();
+        find_all(t, "thumbnailBadgeViewModel", &mut badges);
+        for b in badges {
+            let tx = b.get("text").and_then(Value::as_str).unwrap_or_default();
+            if tx.eq_ignore_ascii_case("live") {
+                v.is_live = true;
+            } else if tx.contains(':') && v.length.is_empty() {
+                v.length = tx.to_string();
+            }
+        }
+    }
+    let mut others = Vec::new();
+    for row in meta.pointer("/metadata/contentMetadataViewModel/metadataRows").and_then(Value::as_array).into_iter().flatten() {
+        for part in row.get("metadataParts").and_then(Value::as_array).into_iter().flatten() {
+            let Some(tx) = part.pointer("/text/content").and_then(Value::as_str).map(str::trim) else { continue };
+            if tx.is_empty() {
+                continue;
+            }
+            let low = tx.to_lowercase();
+            if let Some(b) = find(part, "browseEndpoint").and_then(|b| b.get("browseId")).and_then(Value::as_str).filter(|b| b.starts_with("UC")) {
+                v.channel = tx.to_string();
+                v.channel_id = b.to_string();
+            } else if low.contains("view") || low.contains("watching") {
+                v.views = tx.to_string();
+            } else if low.contains("ago") || low.contains("streamed") {
+                v.published = tx.to_string();
+            } else {
+                others.push(tx.to_string());
+            }
+        }
+    }
+    if v.channel.is_empty() {
+        v.channel = others.first().cloned().unwrap_or_default();
+    }
+    Some(v)
+}
+
+fn find_all<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+    match v {
+        Value::Object(m) => {
+            if let Some(x) = m.get(key) {
+                out.push(x);
+            }
+            m.values().for_each(|c| find_all(c, key, out));
+        }
+        Value::Array(a) => a.iter().for_each(|c| find_all(c, key, out)),
+        _ => {}
+    }
+}
+
+/// Every video card in a response, in order and once (search results and related
+/// videos nest them in sections, shelves and lockups).
 fn collect_videos(v: &Value, out: &mut Vec<Video>) {
     match v {
         Value::Object(m) => {
-            if let Some(r) = m.get("videoRenderer") {
-                if let Some(id) = r.get("videoId").and_then(Value::as_str) {
-                    if !out.iter().any(|x| x.id == id) {
-                        out.push(Video {
-                            id: id.to_string(),
-                            title: text(r.get("title")),
-                            channel: text(r.get("ownerText")),
-                            length: text(r.get("lengthText")),
-                            views: text(r.get("shortViewCountText")),
-                            thumbnail: r
-                                .pointer("/thumbnail/thumbnails")
-                                .and_then(Value::as_array)
-                                .and_then(|t| t.last())
-                                .and_then(|t| t.get("url"))
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                        });
-                    }
+            let found = if let Some(r) = m.get("videoRenderer").or_else(|| m.get("compactVideoRenderer")) {
+                Some(from_video_renderer(r))
+            } else {
+                m.get("lockupViewModel").map(from_lockup)
+            };
+            if let Some(found) = found {
+                if let Some(video) = found.filter(|x| !out.iter().any(|o| o.id == x.id)) {
+                    out.push(video);
                 }
+                return;
+            }
+            // shelves of Shorts carry no channel or length: leave them out, as the desktop app does
+            if m.contains_key("reelShelfRenderer") || m.contains_key("adSlotRenderer") {
                 return;
             }
             m.values().for_each(|c| collect_videos(c, out));
@@ -109,16 +247,70 @@ fn collect_videos(v: &Value, out: &mut Vec<Video>) {
     }
 }
 
+fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
+    body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } });
+    post_json(
+        &format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"),
+        &body,
+        &[("X-YouTube-Client-Name", "1"), ("X-YouTube-Client-Version", WEB_VERSION), ("Origin", "https://www.youtube.com")],
+    )
+}
+
 /// YouTube search, videos only.
 pub fn search(query: &str) -> Result<Vec<Video>> {
-    let body = json!({
-        "query": query,
-        "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } }
-    });
-    let r = post_json("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", &body, &[])?;
+    let r = web_call("search", json!({ "query": query }))?;
     let mut out = Vec::new();
     collect_videos(&r, &mut out);
     Ok(out)
+}
+
+/// The watch page's details and related videos.
+pub fn watch(video_id: &str) -> Result<Watch> {
+    let r = web_call("next", json!({ "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true }))?;
+    let results = r.pointer("/contents/twoColumnWatchNextResults").cloned().unwrap_or(Value::Null);
+    let mut w = Watch::default();
+    if let Some(p) = find(&results, "videoPrimaryInfoRenderer") {
+        w.title = text(p.get("title"));
+        w.views = p.pointer("/viewCount/videoViewCountRenderer/shortViewCount").map(|v| text(Some(v))).filter(|s| !s.is_empty())
+            .or_else(|| p.pointer("/viewCount/videoViewCountRenderer/viewCount").map(|v| text(Some(v))))
+            .unwrap_or_default();
+        w.date = text(p.get("relativeDateText")).to_string();
+        if w.date.is_empty() {
+            w.date = text(p.get("dateText"));
+        }
+        if let Some(like) = find(p, "likeButtonViewModel") {
+            w.likes = find(like, "defaultButtonViewModel")
+                .and_then(|b| b.pointer("/buttonViewModel/title"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+        }
+    }
+    if let Some(sec) = find(&results, "videoSecondaryInfoRenderer") {
+        if let Some(o) = sec.pointer("/owner/videoOwnerRenderer") {
+            w.channel = text(o.get("title"));
+            w.channel_id = o
+                .pointer("/navigationEndpoint/browseEndpoint/browseId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            w.avatar = best_thumb(o.get("thumbnail"));
+            w.subscribers = text(o.get("subscriberCountText"));
+        }
+        w.description = sec
+            .pointer("/attributedDescription/content")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| text(sec.get("description")));
+    }
+    if let Some(cnt) = find(&results, "commentsEntryPointHeaderRenderer") {
+        w.comment_count = text(cnt.get("commentCount"));
+    }
+    if let Some(sr) = results.pointer("/secondaryResults") {
+        collect_videos(sr, &mut w.related);
+    }
+    w.related.retain(|v| v.id != video_id);
+    Ok(w)
 }
 
 fn playability_error(r: &Value) -> Option<anyhow::Error> {
@@ -300,6 +492,12 @@ pub extern "C" fn st_playback(video_id: *const c_char) -> *mut c_char {
     respond(arg(video_id).and_then(|id| playback(&id)))
 }
 
+/// The watch page as `{"ok": Watch}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_watch(video_id: *const c_char) -> *mut c_char {
+    respond(arg(video_id).and_then(|id| watch(&id)))
+}
+
 /// Frees a string returned by the functions above.
 #[unsafe(no_mangle)]
 pub extern "C" fn st_free(s: *mut c_char) {
@@ -332,6 +530,11 @@ mod tests {
     fn live_search_and_playback() {
         let found = search("big buck bunny").unwrap();
         assert!(!found.is_empty());
+        assert!(found.iter().any(|v| !v.avatar.is_empty() && !v.published.is_empty()), "{:?}", found.first());
+        let w = watch("aqz-KE-bpKQ").unwrap();
+        assert!(!w.channel.is_empty() && !w.subscribers.is_empty() && !w.avatar.is_empty(), "{w:?}");
+        assert!(w.related.len() >= 5 && w.related.iter().all(|v| !v.title.is_empty()), "{:?}", w.related.first());
+        println!("watch: {} | {} | {} | {} likes | {} related", w.views, w.date, w.subscribers, w.likes, w.related.len());
         let p = playback("aqz-KE-bpKQ").unwrap();
         assert!(p.hls_url.starts_with("https://"), "{p:?}");
         println!("{} / {} -> {}", p.title, p.channel, &p.hls_url[..60.min(p.hls_url.len())]);

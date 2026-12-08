@@ -1,44 +1,69 @@
 import SwiftUI
 
+/// Search (Android `ui/screens/search/SearchScreen.kt`): the field takes the top bar's
+/// place and the bottom navigation hides; results use the same cards as Home.
+/// A pasted YouTube link opens the video.
 struct SearchView: View {
+    var close: () -> Void
+    @EnvironmentObject private var model: PlayerModel
     @State private var query = ""
     @State private var results: [Video] = []
     @State private var loading = false
     @State private var error: String?
+    @FocusState private var focused: Bool
 
     var body: some View {
-        NavigationStack {
-            List(results) { video in
-                NavigationLink(value: video) {
-                    VideoRow(video: video)
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Button(action: close) {
+                    Image(systemName: "arrow.left").font(.system(size: 20)).foregroundStyle(Theme.text).frame(width: 48, height: 48)
                 }
-                .listRowBackground(Theme.bg)
-                .listRowSeparator(.hidden)
+                HStack(spacing: 8) {
+                    TextField("", text: $query, prompt: Text("Search or paste a YouTube link").foregroundColor(Theme.text2))
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.text)
+                        .focused($focused)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .onSubmit { Task { await search() } }
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark").font(.system(size: 14)).foregroundStyle(Theme.text2)
+                        }
+                    }
+                }
+                .padding(.leading, 16).padding(.trailing, 12)
+                .frame(height: 40)
+                .background(Theme.chip, in: RoundedRectangle(cornerRadius: 20))
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(Theme.bg)
-            .overlay {
+            .padding(.trailing, 12)
+            .frame(height: 56)
+
+            ScrollView {
                 if loading {
-                    ProgressView().tint(Theme.text2)
+                    ForEach(0..<3, id: \.self) { _ in SkeletonCard() }
                 } else if let error {
                     ContentUnavailableView("Couldn't search", systemImage: "exclamationmark.triangle", description: Text(error))
-                } else if results.isEmpty {
-                    ContentUnavailableView("Search YouTube", systemImage: "magnifyingglass")
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(results) { v in
+                            VideoCard(video: v) { model.open(v) }
+                        }
+                    }
+                    .padding(.top, 8)
                 }
             }
-            .navigationTitle("Stream Tube")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.bg, for: .navigationBar)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
-            .onSubmit(of: .search) { Task { await search() } }
-            .navigationDestination(for: Video.self) { PlayerView(video: $0) }
+            .scrollDismissesKeyboard(.immediately)
         }
+        .background(Theme.bg)
+        .onAppear { focused = true }
     }
 
     private func search() async {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return }
+        if model.open(link: q) { return }
         loading = true
         error = nil
         defer { loading = false }
@@ -48,40 +73,5 @@ struct SearchView: View {
             self.error = error.localizedDescription
             results = []
         }
-    }
-}
-
-struct VideoRow: View {
-    let video: Video
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            AsyncImage(url: URL(string: video.thumbnail)) { image in
-                image.resizable().aspectRatio(16 / 9, contentMode: .fill)
-            } placeholder: {
-                Theme.surface
-            }
-            .aspectRatio(16 / 9, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(alignment: .bottomTrailing) {
-                if !video.length.isEmpty {
-                    Text(video.length)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 4))
-                        .padding(8)
-                }
-            }
-            Text(video.title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.text)
-                .lineLimit(2)
-            Text([video.channel, video.views].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption)
-                .foregroundStyle(Theme.text2)
-        }
-        .padding(.vertical, 6)
     }
 }

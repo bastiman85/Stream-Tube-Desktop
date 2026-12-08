@@ -3,6 +3,8 @@ import SwiftUI
 
 @main
 struct StreamTubeApp: App {
+    @StateObject private var model = PlayerModel()
+
     init() {
         // a media app's session: plays with the silent switch on and in the background
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
@@ -10,8 +12,8 @@ struct StreamTubeApp: App {
 
     var body: some Scene {
         WindowGroup {
-            SearchView()
-                .preferredColorScheme(.dark)
+            RootView()
+                .environmentObject(model)
                 .tint(Theme.accent)
         }
     }
