@@ -206,6 +206,22 @@ extension View {
     }
 }
 
+extension View {
+    /// Keeps a row's buttons clear of the vertical status bar, inside a view that reaches
+    /// under it (`underSideBar`).
+    func clearOfSideBar() -> some View {
+        modifier(ClearOfSideBar())
+    }
+}
+
+private struct ClearOfSideBar: ViewModifier {
+    @Environment(\.sideBar) private var sideBar
+
+    func body(content: Content) -> some View {
+        content.padding(sideBar.edge == .leading ? .leading : .trailing, sideBar.edge == nil ? 0 : sideBar.inset)
+    }
+}
+
 private struct UnderSideBar: ViewModifier {
     @Environment(\.sideBar) private var sideBar
 

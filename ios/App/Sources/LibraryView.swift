@@ -18,17 +18,20 @@ struct LibraryView: View {
                 MainTopBar(openSearch: openSearch)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        AccountHeader(info: account.info) { showAccount = true }
+                        AccountHeader(info: account.info) { showAccount = true }.clearOfSideBar()
                         if account.signedIn {
                             signedIn
                         } else {
                             SignInPrompt(icon: "play.square.stack", title: "Your playlists", text: "Sign in to see Watch later, your liked videos and your playlists.")
                         }
-                        DownloadsLink()
+                        DownloadsLink().clearOfSideBar()
                     }
                     .padding(.bottom, 24)
                 }
                 .refreshable { await load() }
+                // the rows of pictures reach under a side status bar; the rows with
+                // buttons ("View all", the links) stay clear of it
+                .underSideBar()
             }
             .background(Theme.bg)
             .toolbar(.hidden, for: .navigationBar)
@@ -48,7 +51,7 @@ struct LibraryView: View {
     private var signedIn: some View {
         let own = (playlists ?? []).filter { $0.id != "WL" && $0.id != "LL" }
         historySection
-        SectionHeader(title: "Playlists")
+        SectionHeader(title: "Playlists").clearOfSideBar()
         if let error, playlists == nil {
             Text(error).font(.system(size: 14)).foregroundStyle(Theme.text2).padding(.horizontal, 16).padding(.vertical, 12)
         } else if playlists == nil {
@@ -82,9 +85,9 @@ struct LibraryView: View {
             .clipped()
         }
         Spacer().frame(height: 12)
-        LibraryLink(icon: "clock.arrow.circlepath", label: "History", detail: nil) { HistoryView() }
-        LibraryLink(icon: "clock", label: "Watch later", detail: count("WL")) { PlaylistView(playlist: system("WL", "Watch later")) }
-        LibraryLink(icon: "hand.thumbsup", label: "Liked videos", detail: count("LL")) { PlaylistView(playlist: system("LL", "Liked videos")) }
+        LibraryLink(icon: "clock.arrow.circlepath", label: "History", detail: nil) { HistoryView() }.clearOfSideBar()
+        LibraryLink(icon: "clock", label: "Watch later", detail: count("WL")) { PlaylistView(playlist: system("WL", "Watch later")) }.clearOfSideBar()
+        LibraryLink(icon: "hand.thumbsup", label: "Liked videos", detail: count("LL")) { PlaylistView(playlist: system("LL", "Liked videos")) }.clearOfSideBar()
     }
 
     /// Android's History section: the last 20 videos in a row, "View all" for the rest.
@@ -95,6 +98,7 @@ struct LibraryView: View {
                 Text("View all").font(.labelLarge).foregroundStyle(Theme.link).padding(.horizontal, 8).padding(.vertical, 6)
             }
         }
+        .clearOfSideBar()
         if let history, history.isEmpty {
             Text(UserDefaults.standard.object(forKey: HistoryReporter.settingKey) as? Bool ?? true
                  ? "Videos you watch will show up here." : "Watch history is paused.")
