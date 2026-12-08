@@ -1,0 +1,109 @@
+import AVFoundation
+import SwiftUI
+
+/// A caption track's cues, sorted by start, and the lines on screen at a time.
+struct CueTimeline {
+    private var cues: [Cue] = []
+
+    init(_ cues: [Cue] = []) {
+        self.cues = cues.sorted { $0.start < $1.start }
+    }
+
+    /// The cues on screen at `t` (auto-generated tracks roll up, so up to two overlap),
+    /// one per line, oldest first; nil when none is.
+    func text(at t: Double) -> String? {
+        guard t.isFinite else { return nil }
+        // the last cue that has started, then back over the ones that may still show
+        var lo = 0, hi = cues.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cues[mid].start <= t { lo = mid + 1 } else { hi = mid }
+        }
+        var lines: [String] = []
+        var i = lo - 1
+        while i >= 0, lo - i <= 20, lines.count < 3 {
+            if cues[i].end > t { lines.insert(cues[i].text, at: 0) }
+            i -= 1
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+}
+
+extension CaptionTrack {
+    /// The track the captions button turns on: the content language's, else the device
+    /// language's, else the first; an uploaded track before an auto-generated one.
+    static func preferred(in tracks: [CaptionTrack]) -> CaptionTrack? {
+        let primary = { (code: String) in code.split(separator: "-").first.map { $0.lowercased() } ?? "" }
+        let languages = [ContentLocale.resolved.hl, Locale.current.language.languageCode?.identifier ?? "en"].map(primary)
+        for lang in languages {
+            let matching = tracks.filter { primary($0.lang) == lang }
+            if let t = matching.first(where: { !$0.auto }) ?? matching.first { return t }
+        }
+        return tracks.first
+    }
+}
+
+/// An audio track of the playing video: an option of the HLS `.audible` group, named
+/// the way YouTube names it, with the original marked.
+struct AudioChoice: Identifiable, Equatable {
+    let option: AVMediaSelectionOption
+    /// "American English (original)", "Deutsch (dubbed)"
+    let label: String
+    let original: Bool
+
+    var id: ObjectIdentifier { ObjectIdentifier(option) }
+
+    static func == (a: AudioChoice, b: AudioChoice) -> Bool { a.option == b.option }
+
+    /// The group's options with what the core read from the manifest (AVFoundation
+    /// doesn't expose YouTube's attributes), the original first, each name once. An option
+    /// is matched by its NAME (in its `m3u8/NAME` metadata; `displayName` is the language
+    /// in the device's words), else by its language. Without the core's list a NAME ending
+    /// in "original" marks it.
+    static func list(_ options: [AVMediaSelectionOption], tracks: [AudioTrack]) async -> [AudioChoice] {
+        var out: [AudioChoice] = []
+        for option in options {
+            let lang = option.extendedLanguageTag ?? ""
+            let item = AVMetadataItem.metadataItems(from: option.commonMetadata, filteredByIdentifier: AVMetadataIdentifier(rawValue: "m3u8/NAME")).first
+            let hlsName = (try? await item?.load(.stringValue)) ?? nil
+            let track = tracks.first { $0.name == hlsName && $0.lang == lang } ?? tracks.first { $0.lang == lang && !lang.isEmpty }
+            let role = track?.role ?? ((hlsName ?? "").lowercased().hasSuffix("original") ? "original" : "")
+            var name = track?.label ?? hlsName ?? option.displayName
+            // YouTube names a few languages by their code ("bn - dubbed")
+            if name == lang, let full = Locale.current.localizedString(forIdentifier: lang) { name = full }
+            // isolated, so a right-to-left name ("العربية") doesn't turn the line around
+            name = "\u{2068}\(name)\u{2069}"
+            let label = switch role {
+            case "original": "\(name) (original)"
+            case "dubbed", "dubbed-auto": "\(name) (dubbed)"
+            case "descriptive": "\(name) (descriptive)"
+            default: name
+            }
+            if !out.contains(where: { $0.label == label }) {
+                out.append(AudioChoice(option: option, label: label, original: role == "original"))
+            }
+        }
+        return out.filter(\.original) + out.filter { !$0.original }
+    }
+}
+
+/// The captions over the video (YouTube's style): white text on a see-through black box
+/// per line, centred at the bottom, above the controls while they show.
+struct CaptionOverlay: View {
+    let text: String
+    let fullscreen: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(text.split(separator: "\n").enumerated()), id: \.offset) { _, line in
+                Text(String(line))
+                    .font(.system(size: fullscreen ? 20 : 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, fullscreen ? 8 : 6).padding(.vertical, fullscreen ? 3 : 2)
+                    .background(.black.opacity(0.75))
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}

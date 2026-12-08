@@ -220,64 +220,6 @@ struct AccountSheet: View {
     }
 }
 
-/// Settings (from the top bar). The prototype has the account in it so far.
-struct SettingsSheet: View {
-    @EnvironmentObject private var account: Account
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage(HistoryReporter.settingKey) private var saveHistory = true
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Account").font(.labelLarge).foregroundStyle(Theme.link).padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 4)
-                    NavigationLink {
-                        AccountScreen().navigationTitle("Account").navigationBarTitleDisplayMode(.inline)
-                    } label: {
-                        HStack(spacing: 16) {
-                            if let info = account.info {
-                                Avatar(url: info.avatar ?? "", size: 40)
-                            } else {
-                                Image(systemName: "person.crop.circle").font(.system(size: 24)).foregroundStyle(Theme.text2).frame(width: 40, height: 40)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(account.info?.name ?? "Sign in").font(.system(size: 16)).foregroundStyle(Theme.text)
-                                Text(account.signedIn ? (account.info?.handle ?? "Signed in") : "Your home feed, subscriptions and playlists")
-                                    .font(.bodySmall).foregroundStyle(Theme.text2)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 14)).foregroundStyle(Theme.text2)
-                        }
-                        .padding(.horizontal, 20).padding(.vertical, 12)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("settingsAccount")
-                    Text("History & privacy").font(.labelLarge).foregroundStyle(Theme.link).padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 4)
-                    Toggle(isOn: $saveHistory) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Save watch history").font(.system(size: 16)).foregroundStyle(Theme.text)
-                            Text("Signed in, what you watch goes to your YouTube history")
-                                .font(.bodySmall).foregroundStyle(Theme.text2)
-                        }
-                    }
-                    .tint(Theme.accent)
-                    .padding(.horizontal, 20).padding(.vertical, 12)
-                    Text("Other settings aren't in the prototype yet.")
-                        .font(.bodySmall).foregroundStyle(Theme.text2).padding(20)
-                }
-            }
-            .background(Theme.bg)
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: { Image(systemName: "xmark").foregroundStyle(Theme.text) }
-                }
-            }
-        }
-    }
-}
-
 /// What a tab shows signed out: why to sign in, and the button that does it.
 struct SignInPrompt: View {
     let icon: String

@@ -3,10 +3,22 @@
 // that the caller frees with st_free.
 #pragma once
 
+#include <stdint.h>
+
 char *st_search(const char *query);
 char *st_playback(const char *video_id);
 void st_free(char *s);
 char *st_watch(const char *video_id);
+
+// Captions and audio tracks. st_playback's "captions" are the video's caption tracks;
+// st_captions fetches one (its "url") as cues [{"start", "end", "text"}] in seconds.
+char *st_captions(const char *url);
+// The audio renditions of st_playback's hls_url, with YouTube's role for each
+// ("original", "dubbed", ...): [{"name", "label", "lang", "id", "role"}].
+char *st_audio_tracks(const char *hls_url);
+
+// Content language (hl, e.g. "sv") and region (gl, e.g. "SE") of every later call.
+void st_set_locale(const char *hl, const char *gl);
 
 // A page of comments or replies: the watch page's comments_token, a page's
 // continuation or a comment's replies_token.
@@ -36,3 +48,12 @@ char *st_history(const char *access_token);
 // report is {"cmt", "st", "playing", "rt", "last"}.
 char *st_track_start(const char *access_token, const char *video_id, double position, double len);
 char *st_track_report(const char *access_token, const char *tracker, const char *report);
+
+// Downloads: what a video can be downloaded as (H.264 qualities and the M4A), then a
+// job that saves its video and audio streams as files in dir, polled for progress.
+char *st_download_info(const char *video_id);
+// height: the wanted quality (the closest lower one is used); audio_only: non-zero for the M4A only
+char *st_download_start(const char *video_id, int32_t height, int32_t audio_only, const char *dir);
+char *st_download_progress(uint64_t job);
+// stops a running job (its files are deleted) or forgets a finished one
+char *st_download_cancel(uint64_t job);

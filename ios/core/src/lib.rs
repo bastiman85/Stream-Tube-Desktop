@@ -8,9 +8,13 @@
 //!
 //! Sign-in and the signed-in account's feeds are in `account` (the desktop app's
 //! `auth.rs`); the core keeps no state on disk, so those calls take the access token.
+//! Downloads (`downloads`) fetch a video's streams into files the app names and keeps.
+//! Captions and the audio tracks of dubbed videos are in `captions`.
 
 mod account;
+mod captions;
 mod comments;
+mod downloads;
 mod tracking;
 
 use anyhow::{Result, anyhow};
@@ -65,6 +69,21 @@ pub struct Playback {
     pub seconds: u64,
     pub is_live: bool,
     pub hls_url: String,
+    /// the player response's caption tracks: the HLS manifest has only the uploaded ones,
+    /// so the app draws them itself (`st_captions`)
+    pub captions: Vec<captions::CaptionTrack>,
+}
+
+/// The content language and region of every Innertube call (Settings > General >
+/// Content language), set by the app; English and US until then.
+static LOCALE: parking_lot::RwLock<(String, String)> = parking_lot::const_rwlock((String::new(), String::new()));
+
+fn hl() -> String {
+    Some(LOCALE.read().0.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "en".into())
+}
+
+fn gl() -> String {
+    Some(LOCALE.read().1.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "US".into())
 }
 
 /// Which IP family the core talks over: 0 any, 1 IPv4 only, 2 IPv6 only. YouTube can
@@ -227,8 +246,18 @@ fn from_lockup(l: &Value) -> Option<Video> {
             }
         }
     }
-    if v.channel.is_empty() {
-        v.channel = others.first().cloned().unwrap_or_default();
+    if v.channel.is_empty() && !others.is_empty() {
+        v.channel = others.remove(0);
+    }
+    // another content language: views and date come as "1,2 mn visningar" and "för 3
+    // dagar sedan", in that order after the channel
+    if v.views.is_empty() {
+        if let Some(i) = others.iter().position(|o| o.starts_with(|c: char| c.is_ascii_digit())) {
+            v.views = others.remove(i);
+        }
+    }
+    if v.published.is_empty() {
+        v.published = others.pop().unwrap_or_default();
     }
     Some(v)
 }
@@ -330,7 +359,7 @@ fn feed(r: &Value) -> Feed {
 }
 
 fn web_call(endpoint: &str, mut body: Value) -> Result<Value> {
-    body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } });
+    body["context"] = json!({ "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": hl(), "gl": gl() } });
     post_json(
         &format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"),
         &body,
@@ -533,7 +562,7 @@ fn visitor_data() -> Option<String> {
     if let Some(v) = VD.lock().clone() {
         return Some(v);
     }
-    let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": "en", "gl": "US" } } });
+    let body = json!({ "context": { "client": { "clientName": "WEB", "clientVersion": WEB_VERSION, "hl": hl(), "gl": gl() } } });
     let r = post_json("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false", &body, &[]).ok()?;
     let v = r.pointer("/responseContext/visitorData")?.as_str()?.to_string();
     *VD.lock() = Some(v.clone());
@@ -589,35 +618,39 @@ fn ios() -> HlsClient {
 /// it out for visitors in a SABR-only experiment, so one that works is kept).
 static IOS_VISITOR: parking_lot::Mutex<String> = parking_lot::Mutex::new(String::new());
 
+/// One player request as an Apple client, with a visitor id unless `vd` is empty; an
+/// error when the video doesn't play (a bot check says "not a bot").
+fn player_call(video_id: &str, c: &HlsClient, vd: &str) -> Result<Value> {
+    let mut client = c.client.clone();
+    client["userAgent"] = json!(c.ua);
+    client["hl"] = json!(hl());
+    client["gl"] = json!(gl());
+    if !vd.is_empty() {
+        client["visitorData"] = json!(vd);
+    }
+    let body = json!({
+        "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true,
+        "context": { "client": client }
+    });
+    let mut headers = vec![
+        ("User-Agent", c.ua),
+        ("X-YouTube-Client-Name", c.id),
+        ("X-YouTube-Client-Version", c.version),
+        ("Origin", "https://www.youtube.com"),
+    ];
+    if !vd.is_empty() {
+        headers.push(("X-Goog-Visitor-Id", vd));
+    }
+    let r = post_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body, &headers)?;
+    if let Some(e) = playability_error(&r) {
+        return Err(anyhow!("{}: {e}", c.label));
+    }
+    Ok(r)
+}
+
 fn hls_client(video_id: &str, c: HlsClient) -> Result<Playback> {
     let label = c.label;
-    let call = |vd: &str| -> Result<Value> {
-        let mut client = c.client.clone();
-        client["userAgent"] = json!(c.ua);
-        client["hl"] = json!("en");
-        client["gl"] = json!("US");
-        if !vd.is_empty() {
-            client["visitorData"] = json!(vd);
-        }
-        let body = json!({
-            "videoId": video_id, "contentCheckOk": true, "racyCheckOk": true,
-            "context": { "client": client }
-        });
-        let mut headers = vec![
-            ("User-Agent", c.ua),
-            ("X-YouTube-Client-Name", c.id),
-            ("X-YouTube-Client-Version", c.version),
-            ("Origin", "https://www.youtube.com"),
-        ];
-        if !vd.is_empty() {
-            headers.push(("X-Goog-Visitor-Id", vd));
-        }
-        let r = post_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body, &headers)?;
-        if let Some(e) = playability_error(&r) {
-            return Err(anyhow!("{label}: {e}"));
-        }
-        Ok(r)
-    };
+    let call = |vd: &str| player_call(video_id, &c, vd);
     let has_hls = |r: &Value| r.pointer("/streamingData/hlsManifestUrl").is_some();
     let r = if c.visitor {
         call(&visitor_data().unwrap_or_default())?
@@ -657,26 +690,31 @@ fn hls_client(video_id: &str, c: HlsClient) -> Result<Playback> {
         seconds: d("/videoDetails/lengthSeconds").parse().unwrap_or(0),
         is_live: r.pointer("/videoDetails/isLive").and_then(Value::as_bool).unwrap_or(false),
         hls_url,
+        captions: captions::caption_tracks(&r),
     })
 }
 
 /// What AVPlayer plays for a video: an HLS master playlist, from the visionOS
 /// client and else the iOS one (the desktop app's default order).
 pub fn playback(video_id: &str) -> Result<Playback> {
-    let first = |id: &str| hls_client(id, visionos()).or_else(|e| hls_client(id, ios()).map_err(|e2| anyhow!("{e}\n{e2}")));
-    let err = match first(video_id) {
+    on_any_family(|| hls_client(video_id, visionos()).or_else(|e| hls_client(video_id, ios()).map_err(|e2| anyhow!("{e}\n{e2}"))))
+}
+
+/// Runs a player request; when it is bot-checked, tries the other IP families and
+/// keeps the one that works for the rest of the run.
+fn on_any_family<T>(f: impl Fn() -> Result<T>) -> Result<T> {
+    let err = match f() {
         Ok(p) => return Ok(p),
         Err(e) => e,
     };
     if !err.to_string().contains("not a bot") {
         return Err(err);
     }
-    // bot-checked: try the other IP families, and keep the one that works
     use std::sync::atomic::Ordering::Relaxed;
     let was = FAMILY.load(Relaxed);
     for family in [1u8, 2].into_iter().filter(|f| *f != was) {
         FAMILY.store(family, Relaxed);
-        if let Ok(p) = first(video_id) {
+        if let Ok(p) = f() {
             return Ok(p);
         }
     }
@@ -712,6 +750,19 @@ pub extern "C" fn st_search(query: *const c_char) -> *mut c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn st_playback(video_id: *const c_char) -> *mut c_char {
     respond(arg(video_id).and_then(|id| playback(&id)))
+}
+
+/// The cues of a caption track (a `Playback` caption's `url`): `{"ok": [Cue]}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_captions(url: *const c_char) -> *mut c_char {
+    respond(arg(url).and_then(|u| captions::cues(&u)))
+}
+
+/// The audio renditions of a `Playback`'s HLS manifest, which marks the original among
+/// the dubs: `{"ok": [AudioTrack]}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_audio_tracks(hls_url: *const c_char) -> *mut c_char {
+    respond(arg(hls_url).and_then(|u| captions::audio_tracks(&u)))
 }
 
 /// The watch page as `{"ok": Watch}`.
@@ -820,6 +871,15 @@ pub extern "C" fn st_track_report(access_token: *const c_char, tracker: *const c
     }))
 }
 
+/// Sets the content language (`hl`, e.g. "sv", "zh-CN") and region (`gl`, e.g. "SE")
+/// of every later call; empty keeps English / US.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_set_locale(hl: *const c_char, gl: *const c_char) {
+    if let (Ok(h), Ok(g)) = (arg(hl), arg(gl)) {
+        *LOCALE.write() = (h, g);
+    }
+}
+
 /// Frees a string returned by the functions above.
 #[unsafe(no_mangle)]
 pub extern "C" fn st_free(s: *mut c_char) {
@@ -904,6 +964,21 @@ mod tests {
 
     #[test]
     #[ignore = "live network"]
+    fn live_search_in_another_language() {
+        *LOCALE.write() = ("sv".into(), "SE".into());
+        let found = search("big buck bunny");
+        let related = watch("aqz-KE-bpKQ").map(|w| w.related);
+        *LOCALE.write() = (String::new(), String::new());
+        let (found, related) = (found.unwrap(), related.unwrap());
+        for list in [&found, &related] {
+            let with_meta = list.iter().filter(|v| !v.views.is_empty() && !v.published.is_empty() && !v.channel.is_empty()).count();
+            assert!(with_meta * 2 > list.len(), "{:?}", list.iter().take(3).collect::<Vec<_>>());
+        }
+        println!("sv: {} | {} | {}", related[0].channel, related[0].views, related[0].published);
+    }
+
+    #[test]
+    #[ignore = "live network"]
     fn live_comments_and_channel_lookups() {
         // a Short's watch page has its comments too
         let first = shorts_feed(None).unwrap();
@@ -947,5 +1022,35 @@ mod tests {
         let p = playback("aqz-KE-bpKQ").unwrap();
         assert!(p.hls_url.starts_with("https://"), "{p:?}");
         println!("{} / {} -> {}", p.title, p.channel, &p.hls_url[..60.min(p.hls_url.len())]);
+    }
+
+    #[test]
+    #[ignore = "live network"]
+    fn live_captions_and_dubbed_audio() {
+        // MrBeast's Squid Game video: uploaded and auto-generated captions, and auto-dubs
+        let p = playback("0e3GPea1Tyg").unwrap();
+        let asr = p.captions.iter().find(|c| c.auto && c.lang == "en").expect("auto-generated English");
+        assert!(p.captions.iter().any(|c| !c.auto && c.lang == "en"), "{:?}", p.captions);
+        assert_eq!(asr.name, "English (auto-generated)");
+        let cues = captions::cues(&asr.url).unwrap();
+        assert!(cues.len() > 50 && cues.windows(2).all(|w| w[0].start <= w[1].start), "{:?}", cues.first());
+        let audio = captions::audio_tracks(&p.hls_url).unwrap();
+        let original: Vec<_> = audio.iter().filter(|a| a.role == "original").collect();
+        assert_eq!(original.len(), 1, "{audio:?}");
+        assert!(original[0].lang.starts_with("en") && audio.len() > 5, "{audio:?}");
+        println!("{} captions; {} cues, first {:?}; {} audio tracks, original {:?}", p.captions.len(), cues.len(), cues[0], audio.len(), original[0]);
+        // in another content language the names change, the original is still marked
+        *LOCALE.write() = ("ar".into(), "SA".into());
+        let p = playback("0e3GPea1Tyg");
+        *LOCALE.write() = (String::new(), String::new());
+        let audio = captions::audio_tracks(&p.unwrap().hls_url).unwrap();
+        let original: Vec<_> = audio.iter().filter(|a| a.role == "original").collect();
+        assert!(original.len() == 1 && original[0].lang.starts_with("en"), "{audio:?}");
+        println!("ar: original {:?}", original[0]);
+        // a video with only auto-generated captions (none in its HLS manifest) and one audio track
+        let p = playback("aqz-KE-bpKQ").unwrap();
+        assert!(p.captions.iter().all(|c| c.auto) && !p.captions.is_empty(), "{:?}", p.captions);
+        assert!(!captions::cues(&p.captions[0].url).unwrap().is_empty());
+        assert!(captions::audio_tracks(&p.hls_url).unwrap().len() <= 1);
     }
 }

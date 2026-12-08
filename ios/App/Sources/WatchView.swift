@@ -109,7 +109,7 @@ struct WatchView: View {
                     ShareLink(item: URL(string: "https://youtu.be/\(video.id)")!) {
                         PillContent(icon: "arrowshape.turn.up.right", title: "Share").pillBackground()
                     }
-                    PillContent(icon: "arrow.down.to.line", title: "Download").pillBackground()
+                    DownloadPill(video: video)
                     PillContent(icon: "text.badge.plus", title: "Save").pillBackground()
                     PillContent(icon: "clock", title: "Watch later").pillBackground()
                 }

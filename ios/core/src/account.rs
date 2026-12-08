@@ -173,7 +173,7 @@ pub fn refresh(refresh_token: &str) -> Result<Token> {
 
 /// An authorized call to the TV Innertube client.
 fn tv_call(access_token: &str, endpoint: &str, mut body: Value) -> Result<Value> {
-    body["context"] = json!({ "client": { "clientName": "TVHTML5", "clientVersion": TV_VERSION, "hl": "en", "gl": "US" } });
+    body["context"] = json!({ "client": { "clientName": "TVHTML5", "clientVersion": TV_VERSION, "hl": crate::hl(), "gl": crate::gl() } });
     let auth = format!("Bearer {access_token}");
     post_json(
         &format!("https://www.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false"),
@@ -413,6 +413,12 @@ pub(crate) fn from_tile(t: &Value) -> Option<Video> {
         .cloned()
         .unwrap_or_default();
     let channel = parts.iter().find(|p| **p != views && **p != published).cloned().unwrap_or_default();
+    // another content language: the date is the last line after the channel and views
+    let published = if published.is_empty() && parts.len() >= 3 {
+        parts.iter().rev().find(|p| **p != channel && **p != views).cloned().unwrap_or_default()
+    } else {
+        published
+    };
     let is_length = !badge.is_empty() && badge.contains(':') && badge.chars().all(|c| c.is_ascii_digit() || c == ':');
     Some(Video {
         id,

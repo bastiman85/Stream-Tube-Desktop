@@ -88,6 +88,40 @@ struct Playback: Decodable {
     let seconds: UInt64
     let is_live: Bool
     let hls_url: String
+    /// the video's caption tracks (the player draws them: `Core.captions`)
+    let captions: [CaptionTrack]
+}
+
+/// A caption track of a video (ios/core `captions::CaptionTrack`).
+struct CaptionTrack: Decodable, Hashable {
+    /// BCP-47 code: "en", "pt-BR"
+    let lang: String
+    /// as YouTube names it: "English", "English (auto-generated)"
+    let name: String
+    /// its json3 file, for `Core.captions`
+    let url: String
+    /// made by speech recognition
+    let auto: Bool
+}
+
+/// One caption on screen from `start` to `end`, in seconds (ios/core `captions::Cue`).
+struct Cue: Decodable {
+    let start: Double
+    let end: Double
+    let text: String
+}
+
+/// An audio rendition of the HLS manifest (ios/core `captions::AudioTrack`).
+struct AudioTrack: Decodable {
+    /// the rendition's NAME, which is the media selection option's `m3u8/NAME` metadata
+    let name: String
+    /// NAME without YouTube's " - original" / " - dubbed" ending
+    let label: String
+    /// LANGUAGE, the option's `extendedLanguageTag`
+    let lang: String
+    let id: String
+    /// "original", "dubbed", "dubbed-auto", "descriptive", "secondary" or ""
+    let role: String
 }
 
 /// A page of videos and where the next one starts (ios/core `Feed`).
@@ -143,6 +177,49 @@ struct PlaylistPage: Decodable {
     let continuation: String?
 }
 
+/// A quality a video can be downloaded in: H.264 at that height (ios/core `downloads::Quality`).
+struct DownloadQuality: Decodable, Hashable {
+    let height: Int
+    let fps: Int
+    /// bytes of the video and the audio together
+    let size: Int64
+
+    /// "1080p60", "720p"
+    var label: String { fps > 30 ? "\(height)p\(fps)" : "\(height)p" }
+}
+
+/// What a video can be downloaded as (ios/core `downloads::DownloadInfo`).
+struct DownloadInfo: Decodable {
+    let id: String
+    let title: String
+    let channel: String
+    let seconds: UInt64
+    let thumbnail: String
+    /// highest first
+    let qualities: [DownloadQuality]
+    /// bytes of the M4A; 0 when there is none
+    let audio_size: Int64
+}
+
+/// Where a download job stands (ios/core `downloads::Progress`).
+struct DownloadProgress: Decodable {
+    /// "running", "done", "failed" or "cancelled"
+    let state: String
+    let received: Int64
+    /// 0 until the formats are known
+    let total: Int64
+    /// the video's height and frame rate; 0 for audio only
+    let height: Int
+    let fps: Int
+    let video_file: String?
+    let audio_file: String?
+    /// the streams' real lengths in ms (0 when unknown): AVFoundation reads YouTube's DASH
+    /// files as about twice as long
+    let video_ms: Int64
+    let audio_ms: Int64
+    let error: String?
+}
+
 struct CoreError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -175,12 +252,27 @@ enum Core {
         try await Task.detached(priority: .userInitiated) { try decode(id.withCString { st_playback($0) }) }.value
     }
 
+    /// The cues of a caption track (a `Playback` caption's `url`).
+    static func captions(_ url: String) async throws -> [Cue] {
+        try await Task.detached(priority: .userInitiated) { try decode(url.withCString { st_captions($0) }) }.value
+    }
+
+    /// The audio renditions of a `Playback`'s HLS manifest, with the original marked.
+    static func audioTracks(_ hlsURL: String) async throws -> [AudioTrack] {
+        try await Task.detached(priority: .userInitiated) { try decode(hlsURL.withCString { st_audio_tracks($0) }) }.value
+    }
+
     /// The Shorts feed; `nil` for the first page, then the returned continuation.
     static func shorts(_ token: String?) async throws -> Feed {
         try await Task.detached(priority: .userInitiated) {
             if let token { return try decode(token.withCString { st_shorts($0) }) }
             return try decode(st_shorts(nil))
         }.value
+    }
+
+    /// The content language and region of every later call.
+    static func setLocale(_ hl: String, _ gl: String) {
+        hl.withCString { h in gl.withCString { st_set_locale(h, $0) } }
     }
 
     /// A page of comments or replies: a watch page's `comments_token`, a page's
@@ -268,5 +360,28 @@ enum Core {
         try await Task.detached(priority: .userInitiated) {
             try decode(token.withCString { t in id.withCString { st_playlist(t, $0) } })
         }.value
+    }
+
+    // ---- downloads ----
+
+    /// What a video can be downloaded as (asks YouTube; the download that follows reuses it).
+    static func downloadInfo(_ id: String) async throws -> DownloadInfo {
+        try await Task.detached(priority: .userInitiated) { try decode(id.withCString { st_download_info($0) }) }.value
+    }
+
+    /// Starts downloading a video's streams into `dir` on a core thread; returns at once
+    /// with the job to poll. `height`: the wanted quality, the closest lower one is used.
+    static func downloadStart(_ id: String, height: Int, audioOnly: Bool, dir: URL) throws -> UInt64 {
+        try decode(id.withCString { i in dir.path.withCString { st_download_start(i, Int32(height), audioOnly ? 1 : 0, $0) } })
+    }
+
+    /// A job's progress (no network: what the core's thread has counted).
+    static func downloadProgress(_ job: UInt64) throws -> DownloadProgress {
+        try decode(st_download_progress(job))
+    }
+
+    /// Stops a running job (the core deletes its files) or forgets a finished one.
+    static func downloadCancel(_ job: UInt64) {
+        try? checkEmpty(st_download_cancel(job))
     }
 }

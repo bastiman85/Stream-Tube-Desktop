@@ -24,6 +24,7 @@ struct LibraryView: View {
                         } else {
                             SignInPrompt(icon: "play.square.stack", title: "Your playlists", text: "Sign in to see Watch later, your liked videos and your playlists.")
                         }
+                        DownloadsLink()
                     }
                     .padding(.bottom, 24)
                 }
@@ -212,6 +213,17 @@ private struct LibraryLink<Destination: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The You tab's Downloads row, under Liked videos (Android: "N files"); signed out too.
+private struct DownloadsLink: View {
+    @ObservedObject private var store = DownloadStore.shared
+
+    var body: some View {
+        let n = store.items.count
+        LibraryLink(icon: "arrow.down.to.line", label: "Downloads", detail: n > 0 ? "\(n) \(n == 1 ? "file" : "files")" : nil) { DownloadsView() }
+            .accessibilityIdentifier("downloadsLink")
     }
 }
 

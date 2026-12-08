@@ -64,13 +64,34 @@ watch page, classic mini player, search), in its dark and light palettes:
   after 3 s while playing), double tap left or right to seek 10 s (more taps add more),
   hold for 2x, previous / play / next, the seek bar on the video's edge with the scrub
   time, autoplay switch, captions, and a settings sheet with quality (the HLS variants),
-  speed, captions, loop, zoom to fill and a sleep timer; fullscreen turns the phone
-  sideways (or turn it yourself), upright leaves it
+  speed, captions, audio track, loop, zoom to fill and a sleep timer; fullscreen turns the
+  phone sideways (or turn it yourself), upright leaves it
+- dubbed videos play their original audio: YouTube lists every dub in the HLS manifest with
+  `DEFAULT=NO`, so AVPlayer would take the first (Arabic); the core
+  (`core/src/captions.rs`) reads the manifest's `YT-EXT-XTAGS` (`acont=original`) and the
+  player selects that rendition in the `.audible` group before it starts. The settings
+  sheet's Audio track page (when there are dubs) lists them as YouTube names them,
+  "American English (original)", "Deutsch (dubbed)"
+- captions are drawn by the app over the video (white on a see-through black box, above the
+  seek bar, larger in fullscreen): the Apple clients' manifests carry only the uploaded
+  subtitle tracks, so the core returns the player response's caption tracks (auto-generated
+  ones too) and fetches one as json3 cues. The captions button turns on the content
+  language's track (else the device language's, else the first) or turns them off, the
+  Captions page picks another, and once on they stay on for the next video
 - You: a History row (Android's) and a History page with the account's watch history;
   signed in, what you watch is reported to it the way the desktop app does with its TV
   sign-in (a playback ping, then watchtime pings), unless "Save watch history" is off
 - when YouTube bot-checks this network over one IP family, the core switches to the
   other for the rest of the run (the desktop app's fix)
+- downloads (Android's): the watch page's Download pill opens a sheet with the video's
+  H.264 qualities and sizes, or Audio only (M4A); the core (`core/src/downloads.rs`)
+  fetches the visionOS client's video and audio streams in 10 MB ranges over the same IP
+  family on a thread the app polls for progress, and the app joins them into one MP4
+  with AVFoundation (no re-encoding). A Downloads page (from the You tab and Settings) with
+  progress, cancel, swipe or ⋮ to delete, and tap to play the file offline; Settings >
+  Downloads has the default quality, audio only and Wi-Fi only (`NWPathMonitor`). The
+  iOS and Android VR clients' stream URLs stop after the first MB without a PO token;
+  the visionOS client's don't
 - Now Playing on the lock screen and in the Dynamic Island (title, channel,
   thumbnail, position), and playback goes on with the screen locked or the app
   in the background (`UIBackgroundModes: audio`)
@@ -93,5 +114,5 @@ Silent test runs in the simulator (debug builds):
 
 Settings beyond the account, history, likes and subscribing, Shorts' like and comment
 rail, channel avatars on the TV feeds' cards (the desktop app looks them up), comments,
-search suggestions and filters, the ⋮ menu's actions, captions, quality choice,
-an unsigned IPA in CI.
+search suggestions and filters, the ⋮ menu's actions, quality choice, a caption style
+setting, the original audio in Shorts (their player doesn't pick an audio track), an unsigned IPA in CI.

@@ -5,8 +5,8 @@ import SwiftUI
 private let controlBg = Color.black.opacity(0.4)
 
 /// Everything drawn over the video (Android `ui/screens/watch/PlayerControls.kt`): the
-/// controls shade, double-tap seeking, hold for 2x, the seek bar with the scrub time,
-/// the settings sheet, and the error overlay.
+/// controls shade, double-tap seeking, hold for 2x, the captions, the seek bar with the
+/// scrub time, the settings sheet, and the error overlay.
 struct PlayerControls: View {
     @ObservedObject var model: PlayerModel
     let fullscreen: Bool
@@ -65,6 +65,15 @@ struct PlayerControls: View {
                 controls(g.size)
                     .opacity(visible || scrub != nil ? 1 : 0)
                     .allowsHitTesting(visible || scrub != nil)
+                if let text = model.captionText {
+                    let raised = visible || scrub != nil
+                    CaptionOverlay(text: text, fullscreen: fullscreen)
+                        .frame(maxWidth: g.size.width * 0.86)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        // above the time and the seek bar while they show
+                        .padding(.bottom, fullscreen ? (raised ? 112 : 28) : (raised ? 58 : 14))
+                        .allowsHitTesting(false)
+                }
                 if !fullscreen && !(model.video?.is_live ?? false) {
                     Seekbar(model: model, showThumb: visible || scrub != nil, scrub: $scrub, onInteract: { interaction += 1 })
                         .frame(maxHeight: .infinity, alignment: .bottom)
@@ -78,6 +87,39 @@ struct PlayerControls: View {
                         .frame(maxHeight: .infinity, alignment: .top).padding(.top, 56)
                         .transition(.opacity).allowsHitTesting(false)
                 }
+                // SponsorBlock's skip button (Android: bottom right, over the controls)
+                if let seg = model.skipPrompt {
+                    Button { model.skipPrompted(); interaction += 1 } label: {
+                        HStack(spacing: 8) {
+                            Circle().fill(seg.category.color).frame(width: 8, height: 8)
+                            Text(seg.isHighlight ? "Skip to highlight" : "Skip \(seg.category.label.lowercased())")
+                                .font(.system(size: 14, weight: .medium)).lineLimit(1)
+                            Image(systemName: "chevron.forward.2").font(.system(size: 14, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 8)
+                        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .padding(.trailing, 12).padding(.bottom, fullscreen ? 140 : 40)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                // "Skipped sponsor · Undo" (Android's toast with Undo)
+                if let skip = model.lastSkip {
+                    HStack(spacing: 12) {
+                        Text("Skipped \(skip.segment.category.label.lowercased())").font(.system(size: 13, weight: .medium)).lineLimit(1)
+                        Button("Undo") { model.undoSkip() }.font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.link)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.black.opacity(0.72), in: Capsule())
+                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, fullscreen ? 64 : 52)
+                    .transition(.opacity)
+                    .task(id: skip.segment.id) {
+                        try? await Task.sleep(for: .seconds(4))
+                        if model.lastSkip?.segment.id == skip.segment.id { model.lastSkip = nil }
+                    }
+                }
                 if let error = model.error {
                     VStack(spacing: 12) {
                         Text(error).font(.system(size: 14)).foregroundStyle(.white).multilineTextAlignment(.center)
@@ -89,8 +131,11 @@ struct PlayerControls: View {
                 }
             }
             .animation(.easeOut(duration: 0.15), value: visible)
+            .animation(.easeOut(duration: 0.15), value: scrub != nil)
             .animation(.easeOut(duration: 0.15), value: seekSide)
             .animation(.easeOut(duration: 0.15), value: holding)
+            .animation(.easeOut(duration: 0.2), value: model.skipPrompt)
+            .animation(.easeOut(duration: 0.2), value: model.lastSkip?.segment.id)
         }
         // auto-hide while playing
         .task(id: "\(visible)-\(interaction)-\(model.isPlaying)-\(scrub == nil)") {
@@ -246,11 +291,11 @@ struct PlayerControls: View {
                     } else if model.caption != nil {
                         model.setCaption(nil)
                     } else {
-                        let lang = Locale.current.language.languageCode?.identifier ?? "en"
-                        model.setCaption(model.captions.first { $0.extendedLanguageTag?.hasPrefix(lang) == true } ?? model.captions.first)
+                        model.setCaption(CaptionTrack.preferred(in: model.captions))
                     }
                 } label: {
                     Image(systemName: model.caption != nil ? "captions.bubble.fill" : "captions.bubble")
+                        .accessibilityLabel("Captions")
                         .font(.system(size: 18))
                         .foregroundStyle(.white.opacity(model.captions.isEmpty ? 0.5 : 1))
                         .frame(width: 40, height: 40)
@@ -363,6 +408,21 @@ struct Seekbar: View {
                 Rectangle().fill(.white.opacity(0.28)).frame(height: h)
                 Rectangle().fill(.white.opacity(0.5)).frame(width: w * min(max(model.buffered / dur, 0), 1), height: h)
                 Rectangle().fill(Theme.accent).frame(width: w * shown, height: h)
+                // SponsorBlock segments in their colours, highlights as a short tick
+                // (only once the length is known: before, every segment would span the bar)
+                ForEach(model.duration > 0 ? model.segments : []) { seg in
+                    let x = w * min(seg.start / dur, 1)
+                    if seg.isHighlight {
+                        RoundedRectangle(cornerRadius: 2).fill(seg.category.color)
+                            .frame(width: 4, height: h + 2)
+                            .offset(x: x - 2)
+                    } else {
+                        Rectangle().fill(seg.category.color.opacity(0.9))
+                            .frame(width: min(max(w * (seg.end - seg.start) / dur, 2), max(w - x, 0)), height: h)
+                            .offset(x: x)
+                    }
+                }
+                .allowsHitTesting(false)
                 Circle().fill(Theme.accent).frame(width: thumb * 2, height: thumb * 2)
                     .offset(x: w * shown - thumb)
             }
@@ -472,11 +532,12 @@ private struct SeekRipple: View {
 }
 
 /// The player's settings (Android `PlayerSettingsSheet.kt`): quality, speed, captions,
-/// loop, zoom to fill and the sleep timer, each list on its own page.
+/// the audio track (when the video has dubs), loop, zoom to fill and the sleep timer, each
+/// list on its own page.
 struct PlayerSettingsSheet: View {
     @ObservedObject var model: PlayerModel
     @Environment(\.dismiss) private var dismiss
-    private enum Page { case main, quality, speed, captions, sleep }
+    private enum Page { case main, quality, speed, captions, audio, sleep }
     @State private var page = Page.main
     @State private var custom: Float = 1
 
@@ -506,7 +567,12 @@ struct PlayerSettingsSheet: View {
                     Header(title: "Captions") { page = .main }
                     Choice(title: "Off", badge: nil, selected: model.caption == nil) { model.setCaption(nil); dismiss() }
                     ForEach(model.captions, id: \.self) { c in
-                        Choice(title: c.displayName, badge: nil, selected: model.caption == c) { model.setCaption(c); dismiss() }
+                        Choice(title: c.name, badge: nil, selected: model.caption == c) { model.setCaption(c); dismiss() }
+                    }
+                case .audio:
+                    Header(title: "Audio track") { page = .main }
+                    ForEach(model.audioTracks) { a in
+                        Choice(title: a.label, badge: nil, selected: model.audioTrack == a) { model.setAudio(a); dismiss() }
                     }
                 case .sleep:
                     Header(title: "Sleep timer") { page = .main }
@@ -533,8 +599,11 @@ struct PlayerSettingsSheet: View {
         if !live {
             MenuRow(icon: "speedometer", title: "Playback speed", value: model.speed == 1 ? "Normal" : Self.speed(model.speed)) { page = .speed }
         }
-        MenuRow(icon: "captions.bubble", title: "Captions", value: model.caption?.displayName ?? (model.captions.isEmpty ? "Unavailable" : "Off")) {
+        MenuRow(icon: "captions.bubble", title: "Captions", value: model.caption?.name ?? (model.captions.isEmpty ? "Unavailable" : "Off")) {
             if !model.captions.isEmpty { page = .captions }
+        }
+        if model.audioTracks.count > 1 {
+            MenuRow(icon: "speaker.wave.2", title: "Audio track", value: model.audioTrack?.label ?? "Default") { page = .audio }
         }
         ToggleRow(icon: "repeat", title: "Loop video", on: model.loop) { model.loop = $0 }
         ToggleRow(icon: "aspectratio", title: "Zoom to fill", on: model.zoom) { model.zoom = $0 }

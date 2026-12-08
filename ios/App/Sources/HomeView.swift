@@ -8,6 +8,8 @@ struct HomeView: View {
     var openSearch: () -> Void
     @EnvironmentObject private var model: PlayerModel
     @EnvironmentObject private var account: Account
+    @AppStorage(ContentLocale.languageKey) private var language = ""
+    @AppStorage(ContentLocale.regionKey) private var region = ""
     @StateObject private var home = SignedInList()
     @State private var chip = 0
     @State private var feeds: [Int: [Video]] = [:]
@@ -45,7 +47,9 @@ struct HomeView: View {
             }
         }
         .task(id: chip) { await load(force: false) }
-        .task(id: account.info?.name) {
+        // a new account, content language or region: everything loads again
+        .task(id: "\(account.info?.name ?? "")|\(language)|\(region)") {
+            feeds = [:]
             home.reset()
             // signed out again: "All" goes back to its search
             guard account.signedIn else { return await load(force: false) }

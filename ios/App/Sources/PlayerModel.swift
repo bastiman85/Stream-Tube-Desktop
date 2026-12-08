@@ -38,16 +38,39 @@ final class PlayerModel: ObservableObject {
     /// the heights the stream comes in, highest first; 0 picks automatically
     @Published private(set) var qualities: [Int] = []
     @Published private(set) var quality = 0
-    @Published private(set) var captions: [AVMediaSelectionOption] = []
-    @Published private(set) var caption: AVMediaSelectionOption?
+    /// the video's caption tracks (from the player response: the HLS manifest has only
+    /// the uploaded ones) and the one on, drawn by `CaptionOverlay`
+    @Published private(set) var captions: [CaptionTrack] = []
+    @Published private(set) var caption: CaptionTrack?
+    /// the caption lines on screen now
+    @Published private(set) var captionText: String?
+    /// the HLS audio renditions (dubs), the original first, and the one playing
+    @Published private(set) var audioTracks: [AudioChoice] = []
+    @Published private(set) var audioTrack: AudioChoice?
     /// when the sleep timer pauses: a time, or at the end of the video
     @Published private(set) var sleepAt: Date?
     @Published private(set) var sleepAtEnd = false
     /// videos opened before this one, for Previous
     private var back: [Video] = []
 
+    // ---- SponsorBlock (Android `PlayerManager` checkSegments) ----
+    /// the video's segments that aren't turned off or too short
+    @Published private(set) var segments: [Segment] = []
+    /// a segment whose action is "Show a skip button", while it plays
+    @Published private(set) var skipPrompt: Segment?
+    /// the last automatic skip, for the "Skipped sponsor · Undo" message
+    @Published var lastSkip: (segment: Segment, from: Double)?
+    private var skipped = Set<String>()
+
     let player = AVPlayer()
     private var timeObserver: Any?
+    /// a finer clock for the captions (the controls' one ticks every 0.25 s)
+    private var captionObserver: Any?
+    private var cues = CueTimeline()
+    private var captionTask: Task<Void, Never>?
+    /// captions were turned on: the next video starts with them too, as on YouTube
+    private var captionsWanted = false
+    private var audibleGroup: AVMediaSelectionGroup?
     private var loading: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
     private var bag = Set<AnyCancellable>()
@@ -67,7 +90,12 @@ final class PlayerModel: ObservableObject {
                     .first { $0.containsTime(time) || $0.start.seconds > time.seconds - 1 }
                     .map { $0.end.seconds } ?? 0
                 self.history?.tick(time.seconds, playing: self.player.timeControlStatus == .playing)
+                self.checkSegments(time.seconds)
             }
+        }
+        // also called when the time jumps (seeks) and when playback starts or stops
+        captionObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated { self?.updateCaption(time.seconds) }
         }
         NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)
             .receive(on: DispatchQueue.main)
@@ -114,11 +142,19 @@ final class PlayerModel: ObservableObject {
         open(v, remember: true)
     }
 
-    private func open(_ v: Video, remember: Bool) {
+    /// Plays a downloaded file (Downloads): no playback lookup, so it plays offline. The
+    /// watch page's details, related videos and comments still load when there is a
+    /// network, and stay empty when there is none.
+    func open(_ v: Video, localFile: URL) {
+        open(v, remember: true, localFile: localFile)
+    }
+
+    private func open(_ v: Video, remember: Bool, localFile: URL? = nil) {
         withAnimation(.spring(duration: 0.3)) { expanded = true }
-        guard v.id != video?.id else { return }
+        // the same video again: keep playing it, unless its file is asked for
+        guard v.id != video?.id || localFile != nil else { return }
         history?.finish(at: player.currentItem == nil ? nil : player.currentTime().seconds)
-        if remember, let current = video { back.append(current) }
+        if remember, let current = video, current.id != v.id { back.append(current) }
         video = v
         watch = nil
         error = nil
@@ -132,21 +168,44 @@ final class PlayerModel: ObservableObject {
         quality = 0
         captions = []
         caption = nil
+        captionText = nil
+        cues = CueTimeline()
+        captionTask?.cancel()
+        audioTracks = []
+        audioTrack = nil
+        audibleGroup = nil
+        segments = []
+        skipPrompt = nil
+        lastSkip = nil
+        skipped = []
         player.replaceCurrentItem(with: nil)
         loading?.cancel()
+        Task { await loadSegments(v.id) }
         loading = Task {
             async let details = Core.watch(v.id)
-            do {
-                let p = try await Core.playback(v.id)
-                guard !Task.isCancelled, video?.id == v.id, let url = URL(string: p.hls_url) else { return }
-                let item = AVPlayerItem(url: url)
+            if let localFile {
+                let item = AVPlayerItem(url: localFile)
                 player.replaceCurrentItem(with: item)
                 player.play()
-                Task { await loadOptions(item) }
-            } catch {
-                if video?.id == v.id {
-                    self.error = error.localizedDescription
-                    buffering = false
+            } else {
+                do {
+                    let p = try await Core.playback(v.id)
+                    guard !Task.isCancelled, video?.id == v.id, let url = URL(string: p.hls_url) else { return }
+                    let asset = AVURLAsset(url: url)
+                    let item = AVPlayerItem(asset: asset)
+                    // the audio track is chosen before playing, so a dub never starts
+                    await loadAudio(asset, item: item, hls: p.hls_url)
+                    guard !Task.isCancelled, video?.id == v.id else { return }
+                    captions = p.captions
+                    player.replaceCurrentItem(with: item)
+                    player.play()
+                    if captionsWanted, let c = CaptionTrack.preferred(in: captions) { setCaption(c) }
+                    Task { await loadOptions(item) }
+                } catch {
+                    if video?.id == v.id {
+                        self.error = error.localizedDescription
+                        buffering = false
+                    }
                 }
             }
             if let w = try? await details, !Task.isCancelled, video?.id == v.id {
@@ -224,6 +283,63 @@ final class PlayerModel: ObservableObject {
         if autoplay, hasNext { next() }
     }
 
+    // ---- SponsorBlock ----
+
+    private func loadSegments(_ id: String) async {
+        guard SBPrefs.isEnabled, let all = try? await SponsorBlock.segments(id), video?.id == id else { return }
+        let min = UserDefaults.standard.double(forKey: SBPrefs.minDuration)
+        segments = all.filter { $0.category.action != .off && ($0.isHighlight || $0.end - $0.start >= min) }
+    }
+
+    /// Skips, offers or leaves the segment playing now, as its category says.
+    private func checkSegments(_ pos: Double) {
+        guard SBPrefs.isEnabled, !segments.isEmpty else { return }
+        var prompt: Segment?
+        for seg in segments {
+            let action = seg.category.action
+            if seg.isHighlight {
+                // "Skip to highlight" in the first 15 s, when it is later on
+                if action != .off, pos < 15, !skipped.contains(seg.id), seg.start > pos + 5 { prompt = seg }
+                continue
+            }
+            guard pos >= seg.start, pos < seg.end - 0.3, !skipped.contains(seg.id) else { continue }
+            switch action {
+            case .skip:
+                skipped.insert(seg.id)
+                seek(to: duration > 0 && seg.end >= duration - 0.5 ? duration : seg.end)
+                if UserDefaults.standard.object(forKey: SBPrefs.showToast) as? Bool ?? true {
+                    lastSkip = (seg, pos)
+                }
+                SponsorBlock.reportSkip(seg.id)
+                return
+            case .ask:
+                prompt = seg
+            case .show, .off:
+                break
+            }
+        }
+        if prompt != skipPrompt { skipPrompt = prompt }
+    }
+
+    /// The skip button: past the segment, or to the highlight.
+    func skipPrompted() {
+        guard let seg = skipPrompt else { return }
+        skipped.insert(seg.id)
+        if seg.isHighlight {
+            seek(to: seg.start)
+        } else {
+            lastSkip = (seg, position)
+            seek(to: seg.end)
+        }
+        skipPrompt = nil
+    }
+
+    func undoSkip() {
+        guard let s = lastSkip else { return }
+        lastSkip = nil
+        seek(to: s.from)
+    }
+
     /// Playback speed; `defaultRate` keeps it after a pause.
     func setSpeed(_ s: Float) {
         speed = s
@@ -237,16 +353,46 @@ final class PlayerModel: ObservableObject {
         player.rate = on ? 2 : speed
     }
 
-    /// The stream's heights and captions, once the item can say.
+    /// The stream's heights, once the item can say.
     private func loadOptions(_ item: AVPlayerItem) async {
         guard let asset = item.asset as? AVURLAsset else { return }
         if let variants = try? await asset.load(.variants) {
             let heights = Set(variants.compactMap { $0.videoAttributes.map { Int($0.presentationSize.height) } }.filter { $0 > 0 })
             if item === player.currentItem { qualities = heights.sorted(by: >) }
         }
-        if let group = try? await asset.loadMediaSelectionGroup(for: .legible), item === player.currentItem {
-            captions = group.options.filter { !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) }
+    }
+
+    /// The audio tracks, with the original selected: every rendition of a dubbed video is
+    /// `DEFAULT=NO`, so AVPlayer would play the first one (Arabic) or the device
+    /// language's dub. The manifest's own subtitles are turned off: `CaptionOverlay`
+    /// draws the captions.
+    private func loadAudio(_ asset: AVURLAsset, item: AVPlayerItem, hls: String) async {
+        async let tracks = try? Core.audioTracks(hls)
+        let group = try? await asset.loadMediaSelectionGroup(for: .audible)
+        let known = await tracks ?? []
+        if let legible = try? await asset.loadMediaSelectionGroup(for: .legible) { item.select(nil, in: legible) }
+        guard let group else { return }
+        let choices = await AudioChoice.list(group.options, tracks: known)
+        audibleGroup = group
+        audioTracks = choices
+        if let original = choices.first(where: \.original) {
+            item.select(original.option, in: group)
+            audioTrack = original
+        } else {
+            let playing = item.currentMediaSelection.selectedMediaOption(in: group)
+            audioTrack = choices.first { $0.option == playing }
         }
+        let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+        log("audio: \(choices.count) tracks, selected \(selected?.displayName ?? "none") [\(selected?.extendedLanguageTag ?? "")] = \(audioTrack?.label ?? "default")")
+    }
+
+    /// Plays another audio track (a dub, or the original again).
+    func setAudio(_ choice: AudioChoice) {
+        guard let item = player.currentItem, let group = audibleGroup else { return }
+        item.select(choice.option, in: group)
+        audioTrack = choice
+        let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+        log("audio: selected \(selected?.displayName ?? "none") [\(selected?.extendedLanguageTag ?? "")]")
     }
 
     /// The height playing now, for "Auto (720p)".
@@ -265,13 +411,33 @@ final class PlayerModel: ObservableObject {
         }
     }
 
-    func setCaption(_ option: AVMediaSelectionOption?) {
-        guard let item = player.currentItem, let asset = item.asset as? AVURLAsset else { return }
-        caption = option
-        Task {
-            guard let group = try? await asset.loadMediaSelectionGroup(for: .legible) else { return }
-            item.select(option, in: group)
+    /// Turns captions on in a track (its cues are fetched through the core), or off.
+    func setCaption(_ track: CaptionTrack?) {
+        captionTask?.cancel()
+        caption = track
+        captionsWanted = track != nil
+        cues = CueTimeline()
+        captionText = nil
+        guard let track else { return }
+        captionTask = Task {
+            do {
+                let list = try await Core.captions(track.url)
+                guard !Task.isCancelled, caption == track else { return }
+                cues = CueTimeline(list)
+                updateCaption(player.currentTime().seconds)
+                log("captions: \(track.name), \(list.count) cues")
+            } catch {
+                guard !Task.isCancelled, caption == track else { return }
+                log("captions: \(track.name) failed: \(error.localizedDescription)")
+                caption = nil
+            }
         }
+    }
+
+    /// The caption lines for the time playing (on every tick and after a seek).
+    private func updateCaption(_ t: Double) {
+        let text = caption == nil ? nil : cues.text(at: t)
+        if text != captionText { captionText = text }
     }
 
     /// Pauses after `minutes`; -1 at the end of the video, 0 turns it off.
@@ -304,7 +470,11 @@ final class PlayerModel: ObservableObject {
     func seek(to seconds: Double) {
         history?.seeked(to: max(0, seconds))
         player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600)) { [weak self] _ in
-            MainActor.assumeIsolated { self?.nowPlaying?.update() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.nowPlaying?.update()
+                self.updateCaption(self.player.currentTime().seconds)
+            }
         }
     }
 

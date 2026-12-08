@@ -46,7 +46,7 @@ fn tv_player(access_token: &str, video_id: &str) -> Result<Value> {
         "context": { "client": {
             "clientName": "TVHTML5", "clientVersion": TV5_VERSION,
             "deviceMake": "Samsung", "deviceModel": "UKS9800", "osName": "Tizen", "osVersion": "2.4.0",
-            "userAgent": TV5_UA, "hl": "en", "gl": "US"
+            "userAgent": TV5_UA, "hl": crate::hl(), "gl": crate::gl()
         } }
     });
     let auth = format!("Bearer {access_token}");

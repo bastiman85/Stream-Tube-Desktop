@@ -5,6 +5,8 @@ struct SubscriptionsView: View {
     var openSearch: () -> Void
     @EnvironmentObject private var account: Account
     @StateObject private var list = SignedInList()
+    @AppStorage(ContentLocale.languageKey) private var language = ""
+    @AppStorage(ContentLocale.regionKey) private var region = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,7 +20,7 @@ struct SubscriptionsView: View {
                 }
             }
         }
-        .task(id: account.info?.name) {
+        .task(id: "\(account.info?.name ?? "")|\(language)|\(region)") {
             list.reset()
             guard account.signedIn else { return }
             await list.load(account) { try await Core.subscriptions($0) }
