@@ -60,7 +60,7 @@ struct AboutSettings: View {
         PrefAction(title: "DeArrow", summary: "dearrow.ajay.app", icon: "arrow.up.right") { openURL(URL(string: "https://dearrow.ajay.app")!) }
         InfoRow(title: "SwiftUI and AVKit; a Rust core with ureq and serde", summary: "ureq and serde: MIT or Apache License 2.0")
         PrefGroup(title: "Reset")
-        PrefAction(title: "Reset all settings", summary: "Your sign-in, subscriptions, history and playlists are kept", icon: "arrow.counterclockwise") {
+        PrefAction(title: "Reset all settings", summary: "Your sign-in, subscriptions, history and playlists are kept", icon: "arrow.counterclockwise", destructive: true) {
             confirmReset = true
         }
         .accessibilityIdentifier("resetSettings")
