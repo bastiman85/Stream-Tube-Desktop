@@ -324,7 +324,7 @@ fn fetch(job: &Job, s: &Stream, path: &Path) -> Result<()> {
 /// One range request, appended to `file`; `pos` follows the bytes written. `Ok(true)`
 /// when the server sent the whole file instead.
 fn fetch_range(job: &Job, url: &str, from: u64, to: u64, file: &mut File, pos: &mut u64) -> Result<bool> {
-    let mut resp = agent()
+    let mut resp = agent()?
         .get(url)
         .header("Range", format!("bytes={from}-{to}"))
         .config()

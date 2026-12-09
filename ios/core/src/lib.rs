@@ -10,18 +10,19 @@
 //! `auth.rs`); the core keeps no state on disk, so those calls take the access token.
 //! Downloads (`downloads`) fetch a video's streams into files the app names and keeps.
 //! Captions and the audio tracks of dubbed videos are in `captions`.
+//! IPv4 only and the proxy of every HTTP call (Settings > Network) are in `network`.
 
 mod account;
 mod captions;
 mod comments;
 mod downloads;
+mod network;
 mod tracking;
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
-use std::time::Duration;
 
 const WEB_VERSION: &str = "2.20251120.01.00";
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -136,19 +137,10 @@ fn gl() -> String {
 /// `http::switch_family` does.
 static FAMILY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-fn agent() -> &'static ureq::Agent {
-    use ureq::config::IpFamily;
-    static AGENTS: [std::sync::OnceLock<ureq::Agent>; 3] = [const { std::sync::OnceLock::new() }; 3];
-    let i = FAMILY.load(std::sync::atomic::Ordering::Relaxed).min(2) as usize;
-    AGENTS[i].get_or_init(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
-            .http_status_as_error(false)
-            .user_agent(BROWSER_UA)
-            .ip_family([IpFamily::Any, IpFamily::Ipv4Only, IpFamily::Ipv6Only][i])
-            .build()
-            .into()
-    })
+/// The HTTP agent of every core call: over `FAMILY`, or IPv4 with IPv4 only on, and
+/// through the proxy set in Settings > Network (an error when that proxy is invalid).
+fn agent() -> Result<ureq::Agent> {
+    network::agent(FAMILY.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value> {
@@ -161,7 +153,7 @@ fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value>
 
 /// The status and the JSON body, also for an error status (OAuth answers 400 / 428 while it waits).
 fn post_json_status(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<(u16, Value)> {
-    let mut req = agent().post(url).header("Content-Type", "application/json");
+    let mut req = agent()?.post(url).header("Content-Type", "application/json");
     for (k, v) in headers {
         req = req.header(*k, *v);
     }
@@ -758,7 +750,8 @@ fn on_any_family<T>(f: impl Fn() -> Result<T>) -> Result<T> {
         Ok(p) => return Ok(p),
         Err(e) => e,
     };
-    if !err.to_string().contains("not a bot") {
+    // IPv4 only (Settings > Network) keeps to IPv4
+    if !err.to_string().contains("not a bot") || network::ipv4_only() {
         return Err(err);
     }
     use std::sync::atomic::Ordering::Relaxed;
@@ -949,6 +942,14 @@ pub extern "C" fn st_set_locale(hl: *const c_char, gl: *const c_char) {
     }
 }
 
+/// Sets IPv4 only and the proxy of every later call (Settings > Network): a JSON
+/// `{"ipv4_only", "proxy_type": "none" | "http" | "socks", "proxy_host", "proxy_port"}`.
+/// `{"ok": null}`, or an error for JSON that isn't that (the settings are then kept).
+#[unsafe(no_mangle)]
+pub extern "C" fn st_set_network(json: *const c_char) -> *mut c_char {
+    respond(arg(json).and_then(|j| network::parse(&j)).map(network::set))
+}
+
 /// Frees a string returned by the functions above.
 #[unsafe(no_mangle)]
 pub extern "C" fn st_free(s: *mut c_char) {
@@ -1112,7 +1113,7 @@ mod tests {
         let sb = p.storyboard.as_ref().expect("storyboard");
         assert!(sb.url.contains("$M") && sb.url.contains("sigh=") && sb.interval_ms > 0, "{sb:?}");
         // the first sheet is a picture
-        let sheet = agent().get(&sb.url.replace("$M", "0")).call().unwrap().body_mut().read_to_vec().unwrap();
+        let sheet = agent().unwrap().get(&sb.url.replace("$M", "0")).call().unwrap().body_mut().read_to_vec().unwrap();
         assert!(sheet.starts_with(&[0xff, 0xd8]) || sheet.starts_with(b"RIFF"), "{} bytes", sheet.len());
         println!("storyboard {}x{} {}x{} every {} ms: {} byte sheet", sb.width, sb.height, sb.cols, sb.rows, sb.interval_ms, sheet.len());
         println!("{} / {} -> {}", p.title, p.channel, &p.hls_url[..60.min(p.hls_url.len())]);

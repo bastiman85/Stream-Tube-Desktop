@@ -258,6 +258,15 @@ struct DownloadProgress: Decodable {
     let error: String?
 }
 
+/// IPv4 only and the proxy of the core's requests (ios/core `network`), Android's keys.
+struct NetworkConfig: Encodable, Equatable {
+    let ipv4_only: Bool
+    /// "none", "http" or "socks"
+    let proxy_type: String
+    let proxy_host: String
+    let proxy_port: Int
+}
+
 struct CoreError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -311,6 +320,12 @@ enum Core {
     /// The content language and region of every later call.
     static func setLocale(_ hl: String, _ gl: String) {
         hl.withCString { h in gl.withCString { st_set_locale(h, $0) } }
+    }
+
+    /// IPv4 only and the proxy of every later core request (not AVPlayer's or URLSession's).
+    static func setNetwork(_ config: NetworkConfig) throws {
+        let json = String(decoding: try JSONEncoder().encode(config), as: UTF8.self)
+        try checkEmpty(json.withCString { st_set_network($0) })
     }
 
     /// A page of comments or replies: a watch page's `comments_token`, a page's
