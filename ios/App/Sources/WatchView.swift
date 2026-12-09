@@ -367,6 +367,19 @@ struct AudioOnlyArt: View {
 
 /// The classic mini player: a 64pt bar above the bottom navigation with the video,
 /// title and channel, play/pause and close, and a 2pt progress line.
+/// The mini player's red bar: how far the video is. A view of its own, the only part of
+/// the mini player that redraws with the time (`PlayerClock`).
+private struct MiniProgress: View {
+    @EnvironmentObject private var clock: PlayerClock
+
+    var body: some View {
+        GeometryReader { g in
+            Theme.accent.frame(width: g.size.width * clock.progress, height: 2)
+        }
+        .frame(height: 2)
+    }
+}
+
 struct MiniPlayer: View {
     @EnvironmentObject private var model: PlayerModel
 
@@ -393,12 +406,7 @@ struct MiniPlayer: View {
             .foregroundStyle(Theme.text)
             .frame(height: 64)
             .background(Theme.container)
-            .overlay(alignment: .bottomLeading) {
-                GeometryReader { g in
-                    Theme.accent.frame(width: g.size.width * model.progress, height: 2)
-                }
-                .frame(height: 2)
-            }
+            .overlay(alignment: .bottomLeading) { MiniProgress() }
             .contentShape(Rectangle())
             .onTapGesture { withAnimation(.spring(duration: 0.3)) { model.expanded = true } }
             .gesture(DragGesture(minimumDistance: 15).onEnded { value in

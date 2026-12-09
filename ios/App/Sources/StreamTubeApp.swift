@@ -18,6 +18,8 @@ struct StreamTubeApp: App {
             RootView()
                 .environmentObject(model)
                 .environmentObject(account)
+                // the player's time, for the views that show it (PlayerClock)
+                .environmentObject(model.clock)
                 .tint(Theme.accent)
                 .onAppear {
                     model.attach(account)

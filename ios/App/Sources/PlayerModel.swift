@@ -11,7 +11,6 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var watch: Watch?
     @Published private(set) var error: String?
     @Published var expanded = false
-    @Published private(set) var progress: Double = 0
     @Published private(set) var isPlaying = false
     /// Picture in Picture is showing the video (the inline views then give it up)
     @Published var pipActive = false
@@ -22,10 +21,15 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var detached = false
 
     // ---- what the custom controls show (Android `PlayerState` / `progress`) ----
+    /// The time playing and the caption on screen, published apart (`PlayerClock`): the
+    /// views that show them observe the clock, so the rest of the app doesn't redraw with them
+    let clock = PlayerClock()
     /// seconds
-    @Published private(set) var position: Double = 0
-    @Published private(set) var duration: Double = 0
-    @Published private(set) var buffered: Double = 0
+    var position: Double { clock.position }
+    var duration: Double { clock.duration }
+    var buffered: Double { clock.buffered }
+    /// 0...1
+    var progress: Double { clock.progress }
     /// waiting for data, or a video is loading
     @Published private(set) var buffering = false
     @Published private(set) var ended = false
@@ -54,7 +58,7 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var storyboard: Storyboard?
     @Published private(set) var caption: CaptionTrack?
     /// the caption lines on screen now
-    @Published private(set) var captionText: String?
+    var captionText: String? { clock.captionText }
     /// the HLS audio renditions (dubs), the original first, and the one playing
     @Published private(set) var audioTracks: [AudioChoice] = []
     @Published private(set) var audioTrack: AudioChoice?
@@ -105,12 +109,13 @@ final class PlayerModel: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self, let item = self.player.currentItem else { return }
                 let total = item.duration.seconds
-                self.duration = total.isFinite ? total : 0
-                self.position = time.seconds.isFinite ? time.seconds : 0
-                self.progress = total.isFinite && total > 0 ? time.seconds / total : 0
-                self.buffered = item.loadedTimeRanges.map(\.timeRangeValue)
-                    .first { $0.containsTime(time) || $0.start.seconds > time.seconds - 1 }
-                    .map { $0.end.seconds } ?? 0
+                self.clock.tick(
+                    position: time.seconds.isFinite ? time.seconds : 0,
+                    duration: total.isFinite ? total : 0,
+                    buffered: item.loadedTimeRanges.map(\.timeRangeValue)
+                        .first { $0.containsTime(time) || $0.start.seconds > time.seconds - 1 }
+                        .map { $0.end.seconds } ?? 0
+                )
                 self.history?.tick(time.seconds, playing: self.player.timeControlStatus == .playing)
                 self.checkSegments(time.seconds)
             }
@@ -228,15 +233,15 @@ final class PlayerModel: ObservableObject {
     /// Made once: a new value on every redraw (four a second while a video plays) made
     /// every card and open menu redraw too, so menus flickered and lost their taps.
     var menuActions: VideoMenuActions { video != nil ? menuWhilePlaying : menuIdle }
-    /// `\.openVideo` for grids and lists, made once for the same reason
-    lazy var openVideo: (Video) -> Void = { [weak self] v in self?.open(v) }
     private lazy var menuIdle: VideoMenuActions = {
         var a = VideoMenuActions()
+        a.id = "idle"
         a.playAsAudio = { [weak self] v in self?.open(v, audioOnly: true) }
         return a
     }()
     private lazy var menuWhilePlaying: VideoMenuActions = {
         var a = menuIdle
+        a.id = "playing"
         a.playNext = { [weak self] v in
             self?.playNext(v)
             Toast.show("Playing next")
@@ -262,10 +267,7 @@ final class PlayerModel: ObservableObject {
         video = v
         watch = nil
         error = nil
-        progress = 0
-        position = 0
-        duration = 0
-        buffered = 0
+        clock.tick(position: 0, duration: 0, buffered: 0)
         ended = false
         buffering = true
         qualities = []
@@ -273,7 +275,7 @@ final class PlayerModel: ObservableObject {
         captions = []
         storyboard = nil
         caption = nil
-        captionText = nil
+        clock.captionText = nil
         cues = CueTimeline()
         captionTask?.cancel()
         audioTracks = []
@@ -680,7 +682,7 @@ final class PlayerModel: ObservableObject {
         caption = track
         captionsWanted = track != nil
         cues = CueTimeline()
-        captionText = nil
+        clock.captionText = nil
         guard let track else { return }
         captionTask = Task {
             do {
@@ -700,7 +702,7 @@ final class PlayerModel: ObservableObject {
     /// The caption lines for the time playing (on every tick and after a seek).
     private func updateCaption(_ t: Double) {
         let text = caption == nil ? nil : cues.text(at: t)
-        if text != captionText { captionText = text }
+        if text != clock.captionText { clock.captionText = text }
     }
 
     /// Pauses after `minutes`; -1 at the end of the video, 0 turns it off.
@@ -919,6 +921,32 @@ final class PiPHub: NSObject, AVPictureInPictureControllerDelegate {
             rebind(toSource: true)
         }
         done(true)
+    }
+}
+
+/// The player's time and caption, apart from `PlayerModel` (handed to the views with
+/// `.environmentObject(model.clock)`): they change four times a second while a video plays,
+/// and every view that observes `PlayerModel` redraws with them. A redraw of a view above
+/// an open ⋮ menu makes SwiftUI update the visible menu (`updateVisibleMenu`), so menus in
+/// the feeds and the related videos flickered while a video played. Only the views that
+/// show the time (seek bar, time, mini player bar, captions) observe this.
+@MainActor
+final class PlayerClock: ObservableObject {
+    /// seconds
+    @Published fileprivate(set) var position: Double = 0
+    @Published fileprivate(set) var duration: Double = 0
+    @Published fileprivate(set) var buffered: Double = 0
+    /// 0...1
+    @Published fileprivate(set) var progress: Double = 0
+    /// the caption lines on screen now
+    @Published fileprivate(set) var captionText: String?
+
+    fileprivate func tick(position: Double, duration: Double, buffered: Double) {
+        if self.duration != duration { self.duration = duration }
+        if self.position != position { self.position = position }
+        if self.buffered != buffered { self.buffered = buffered }
+        let progress = duration > 0 ? position / duration : 0
+        if self.progress != progress { self.progress = progress }
     }
 }
 

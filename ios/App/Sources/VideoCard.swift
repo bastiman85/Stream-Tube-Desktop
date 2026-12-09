@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The Android app's `VideoCard` (`ui/components/VideoCards.kt`): a padded 16:9 thumbnail
 /// with 12pt corners and the duration badge, then avatar, title and meta line, and ⋮.
-struct VideoCard: View {
+struct VideoCard: View, Equatable {
     let video: Video
     var onTap: () -> Void
     /// a list's own "remove" item at the top of ⋮ (History: "Remove from watch history")
@@ -13,6 +13,11 @@ struct VideoCard: View {
     @EnvironmentObject private var account: Account
     @State private var saving = false
     @State private var downloading = false
+
+    /// The same video (and list item) is the same card: lists pass a new `onTap` closure on
+    /// every redraw (four a second while a video plays), which redrew every card and made
+    /// an open ⋮ menu flicker and lose taps. Lists show cards with `.equatable()`.
+    static func == (a: Self, b: Self) -> Bool { a.video == b.video && a.removal?.label == b.removal?.label }
 
     var body: some View {
         // DeArrow's title and thumbnail when they're turned on (Android `rememberBranding`)
@@ -182,7 +187,7 @@ struct VideoGrid: View {
             : [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)]
         LazyVGrid(columns: grid, spacing: 0) {
             ForEach(shown) { v in
-                VideoCard(video: v, onTap: { openVideo(v) }, removal: removal)
+                VideoCard(video: v, onTap: { openVideo(v) }, removal: removal).equatable()
                     // the last card shown stands for the hidden ones after it (loading more)
                     .onAppear { onAppear(v == shown.last ? videos.last ?? v : v) }
             }
@@ -193,8 +198,16 @@ struct VideoGrid: View {
 /// Opens a video in the player. A grid takes it from the environment instead of observing
 /// the whole PlayerModel, which redrew every card and its menu four times a second while
 /// a video played (menus flickered and lost their taps).
+/// Equal when it is the same player: SwiftUI can't compare closures, so a closure here
+/// counted as a new value each time RootView redrew, and every card's ⋮ under it flickered.
+struct OpenVideo: Equatable {
+    weak var player: PlayerModel?
+    @MainActor func callAsFunction(_ video: Video) { player?.open(video) }
+    static func == (a: Self, b: Self) -> Bool { a.player === b.player }
+}
+
 extension EnvironmentValues {
-    @Entry var openVideo: (Video) -> Void = { _ in }
+    @Entry var openVideo = OpenVideo()
 }
 
 /// The watch page's related videos, apart from the page so the player's progress doesn't
@@ -206,9 +219,10 @@ struct RelatedList: View {
     var body: some View {
         LazyVStack(spacing: 0) {
             ForEach(related) { v in
-                VideoCard(video: v) { openVideo(v) }
+                VideoCard(video: v) { openVideo(v) }.equatable()
             }
         }
         .padding(.top, 8)
     }
 }
+

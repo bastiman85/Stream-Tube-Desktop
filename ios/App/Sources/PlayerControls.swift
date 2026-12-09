@@ -11,6 +11,8 @@ private let controlBg = Color.black.opacity(0.4)
 /// sheet, and the error overlay.
 struct PlayerControls: View {
     @ObservedObject var model: PlayerModel
+    /// the time and caption (apart from the model, so only these views redraw with them)
+    @EnvironmentObject private var clock: PlayerClock
     let fullscreen: Bool
     var onCollapse: () -> Void = {}
 
@@ -94,7 +96,7 @@ struct PlayerControls: View {
                 controls(g.size)
                     .opacity(visible || scrub != nil ? 1 : 0)
                     .allowsHitTesting(visible || scrub != nil)
-                if let text = model.captionText {
+                if let text = clock.captionText {
                     let raised = visible || scrub != nil
                     CaptionOverlay(text: text, fullscreen: fullscreen)
                         .frame(maxWidth: g.size.width * 0.86)
@@ -399,7 +401,7 @@ struct PlayerControls: View {
         HStack(spacing: fullscreen ? 56 : 36) {
             CircleButton(icon: "backward.end.fill", size: 52, enabled: model.hasPrevious) { model.previous(); interaction += 1 }
             ZStack {
-                if model.buffering && !model.isPlaying || model.buffering && model.position == 0 {
+                if model.buffering && !model.isPlaying || model.buffering && clock.position == 0 {
                     ProgressView().tint(.white).controlSize(.large).frame(width: 68, height: 68)
                 } else {
                     Button { model.togglePlay(); interaction += 1 } label: {
@@ -425,7 +427,7 @@ struct PlayerControls: View {
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Theme.live, in: RoundedRectangle(cornerRadius: 4))
                 } else {
-                    Text(Self.time(scrub ?? model.position) + " / " + Self.time(model.duration))
+                    Text(Self.time(scrub ?? clock.position) + " / " + Self.time(clock.duration))
                         .font(.system(size: 13, weight: .medium)).monospacedDigit()
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10).padding(.vertical, 5)
@@ -450,11 +452,11 @@ struct PlayerControls: View {
     /// Over the seek bar while scrubbing (Android's `ScrubPreview`): the storyboard's
     /// frame for that time, when the video has one, and the time.
     private func scrubTime(_ seconds: Double, width: CGFloat) -> some View {
-        let frac = model.duration > 0 ? min(max(seconds / model.duration, 0), 1) : 0
+        let frac = clock.duration > 0 ? min(max(seconds / clock.duration, 0), 1) : 0
         let w: CGFloat = 170
         let x = min(max(width * frac - w / 2, 8), width - w - 8)
         return VStack(spacing: 6) {
-            if thumbnails, let board = model.storyboard, let frame = board.frame(at: seconds, length: model.duration) {
+            if thumbnails, let board = model.storyboard, let frame = board.frame(at: seconds, length: clock.duration) {
                 StoryboardFrame(url: frame.url, rect: frame.rect)
                     .frame(width: 160, height: 160 * CGFloat(board.height) / CGFloat(board.width))
                     .background(.black)
@@ -485,6 +487,8 @@ struct PlayerControls: View {
 /// that grows while dragging; tap to jump, drag to scrub.
 struct Seekbar: View {
     @ObservedObject var model: PlayerModel
+    /// the time and caption (apart from the model, so only these views redraw with them)
+    @EnvironmentObject private var clock: PlayerClock
     let showThumb: Bool
     @Binding var scrub: Double?
     var onInteract: () -> Void
@@ -492,17 +496,17 @@ struct Seekbar: View {
     var body: some View {
         GeometryReader { g in
             let w = g.size.width
-            let dur = max(model.duration, 1)
-            let shown = min(max((scrub ?? model.position) / dur, 0), 1)
+            let dur = max(clock.duration, 1)
+            let shown = min(max((scrub ?? clock.position) / dur, 0), 1)
             let h: CGFloat = scrub != nil ? 5 : 3
             let thumb: CGFloat = scrub != nil ? 8 : showThumb ? 6 : 0
             ZStack(alignment: .leading) {
                 Rectangle().fill(.white.opacity(0.28)).frame(height: h)
-                Rectangle().fill(.white.opacity(0.5)).frame(width: w * min(max(model.buffered / dur, 0), 1), height: h)
+                Rectangle().fill(.white.opacity(0.5)).frame(width: w * min(max(clock.buffered / dur, 0), 1), height: h)
                 Rectangle().fill(Theme.accent).frame(width: w * shown, height: h)
                 // SponsorBlock segments in their colours, highlights as a short tick
                 // (only once the length is known: before, every segment would span the bar)
-                ForEach(model.duration > 0 ? model.segments : []) { seg in
+                ForEach(clock.duration > 0 ? model.segments : []) { seg in
                     let x = w * min(seg.start / dur, 1)
                     if seg.isHighlight {
                         RoundedRectangle(cornerRadius: 2).fill(seg.category.color)

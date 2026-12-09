@@ -7,7 +7,11 @@ import UIKit
 /// `.environment(\.videoMenuActions, ...)` above the cards. Each item shows only when its
 /// action is set, so these stay hidden until the player has them; "Go to channel" opens
 /// the channel page (`ChannelRouter`) unless a list sets it to nil.
-struct VideoMenuActions {
+/// Equal when `id` is: SwiftUI can't compare closures, so without it RootView's value counted
+/// as new on each redraw (four a second while a video plays) and open ⋮ menus flickered.
+/// Whoever changes the actions gives them a new `id`.
+struct VideoMenuActions: Equatable {
+    var id = "default"
     /// Android's "Play next in queue" and "Add to queue": set them only while something
     /// plays (Android shows them then); the action also toasts "Playing next" / "Added to queue"
     var playNext: ((Video) -> Void)?
@@ -17,6 +21,8 @@ struct VideoMenuActions {
     /// Android's "Go to channel" (`video.channel_id`, or the name when a card has no id):
     /// the channel page
     var openChannel: ((Video) -> Void)? = { video in MainActor.assumeIsolated { ChannelRouter.shared.open(video) } }
+
+    static func == (a: Self, b: Self) -> Bool { a.id == b.id }
 }
 
 private struct VideoMenuActionsKey: EnvironmentKey {

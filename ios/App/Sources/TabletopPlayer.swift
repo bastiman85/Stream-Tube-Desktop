@@ -7,6 +7,8 @@ import SwiftUI
 /// out after a few seconds of playing, leaving the reflection; a tap brings them back.
 struct TabletopPlayer: View {
     @ObservedObject var model: PlayerModel
+    /// the time and caption (apart from the model, so only these views redraw with them)
+    @EnvironmentObject private var clock: PlayerClock
     @Environment(\.fold) private var fold
     @State private var scrub: Double?
     @State private var showSettings = false
@@ -79,7 +81,7 @@ struct TabletopPlayer: View {
             Color.black
             PlayerSurface(model: model, fill: model.zoom)
             if model.audioOnly, let video = model.video { AudioOnlyArt(video: video) }
-            if let text = model.captionText {
+            if let text = clock.captionText {
                 CaptionOverlay(text: text, fullscreen: true)
                     .padding(.horizontal, 24)
                     .padding(.bottom, 12)
@@ -130,7 +132,7 @@ struct TabletopPlayer: View {
             HStack(spacing: 12) {
                 Seekbar(model: model, showThumb: true, scrub: $scrub, onInteract: { interaction += 1 })
                     .overlay(alignment: .topLeading) { scrubPreview }
-                Text(PlayerControls.time(max(model.duration - (scrub ?? model.position), 0)))
+                Text(PlayerControls.time(max(clock.duration - (scrub ?? clock.position), 0)))
                     .font(.system(size: 13, weight: .medium)).monospacedDigit()
                     .foregroundStyle(Theme.text)
             }
@@ -166,11 +168,11 @@ struct TabletopPlayer: View {
 
     /// While scrubbing: the storyboard frame for that time over the bar, and the time.
     @ViewBuilder private var scrubPreview: some View {
-        if thumbnails, let scrub, let board = model.storyboard, let frame = board.frame(at: scrub, length: model.duration) {
+        if thumbnails, let scrub, let board = model.storyboard, let frame = board.frame(at: scrub, length: clock.duration) {
             GeometryReader { g in
                 let w: CGFloat = 220
                 let h = w * CGFloat(board.height) / CGFloat(board.width)
-                let frac = model.duration > 0 ? min(max(scrub / model.duration, 0), 1) : 0
+                let frac = clock.duration > 0 ? min(max(scrub / clock.duration, 0), 1) : 0
                 VStack(spacing: 6) {
                     StoryboardFrame(url: frame.url, rect: frame.rect)
                         .frame(width: w, height: h)

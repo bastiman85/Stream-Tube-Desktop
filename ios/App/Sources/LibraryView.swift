@@ -616,7 +616,6 @@ struct VideoFeed: View {
     var filtering = Filtering.off
     /// the list's own "remove" item in each card's ⋮
     var removal: CardRemoval?
-    @EnvironmentObject private var model: PlayerModel
 
     var body: some View {
         ScrollView {

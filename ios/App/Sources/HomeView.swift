@@ -6,7 +6,6 @@ import SwiftUI
 /// that is all the prototype has then, so it does the same.
 struct HomeView: View {
     var openSearch: () -> Void
-    @EnvironmentObject private var model: PlayerModel
     @EnvironmentObject private var account: Account
     @AppStorage(ContentLocale.languageKey) private var language = ""
     @AppStorage(ContentLocale.regionKey) private var region = ""
