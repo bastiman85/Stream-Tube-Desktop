@@ -53,6 +53,9 @@ struct PlayerControls: View {
     @AppStorage(PlayerPrefs.controlsTimeout) private var timeout = PlayerPrefs.defaultControlsTimeout
     @AppStorage(PlayerPrefs.showTitleInPlayer) private var showTitle = true
     @AppStorage(PlayerPrefs.seekbarThumbnails) private var thumbnails = true
+    @AppStorage(FeedPrefs.hideChapters) private var hideChapters = false
+    /// fullscreen: the chapters open as a sheet (on the page they open over the details)
+    @State private var showChapters = false
     private let doubleTap: Double = 0.3
 
     var body: some View {
@@ -187,6 +190,13 @@ struct PlayerControls: View {
         .sheet(isPresented: $showSettings) {
             PlayerSettingsSheet(model: model)
                 .presentationDetents(fullscreen ? [.large] : [.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showChapters) {
+            ChaptersPanel()
+                .environmentObject(model)
+                .environmentObject(clock)
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
     }
@@ -432,8 +442,27 @@ struct PlayerControls: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(controlBg, in: Capsule())
+                        .fixedSize()
+                    // Android: "  •  " and the chapter playing; a tap opens the chapters
+                    if !hideChapters, let chapter = model.watch?.chapters.at(clock.position) {
+                        Text("  •  ").font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
+                        Button {
+                            interaction += 1
+                            if fullscreen { showChapters = true } else { model.chaptersOpen = true }
+                        } label: {
+                            HStack(spacing: 0) {
+                                Text(chapter.title).font(.system(size: 13)).lineLimit(1)
+                                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).padding(.leading, 2)
+                            }
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.6), radius: 3)
+                            .frame(height: 32)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 CircleButton(icon: fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", size: 40) {
                     interaction += 1
                     model.setFullscreen(!fullscreen)
@@ -463,6 +492,13 @@ struct PlayerControls: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.9), lineWidth: 1.5))
             }
+            if !hideChapters, let chapter = model.watch?.chapters.at(seconds) {
+                Text(chapter.title)
+                    .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.6), radius: 3)
+                    .frame(maxWidth: w)
+            }
             Text(Self.time(seconds))
                 .font(.system(size: 15, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(.white)
@@ -483,12 +519,14 @@ struct PlayerControls: View {
     }
 }
 
-/// The seek bar (Android `Seekbar.kt`): track, buffered and played ranges, and a thumb
-/// that grows while dragging; tap to jump, drag to scrub.
+/// The seek bar (Android `Seekbar.kt`): track, buffered and played ranges cut where
+/// chapters start, and a thumb that grows while dragging; tap to jump, drag to scrub.
 struct Seekbar: View {
     @ObservedObject var model: PlayerModel
     /// the time and caption (apart from the model, so only these views redraw with them)
     @EnvironmentObject private var clock: PlayerClock
+    @AppStorage(PlayerPrefs.seekbarChapters) private var seekbarChapters = true
+    @AppStorage(FeedPrefs.hideChapters) private var hideChapters = false
     let showThumb: Bool
     @Binding var scrub: Double?
     var onInteract: () -> Void
@@ -501,9 +539,13 @@ struct Seekbar: View {
             let h: CGFloat = scrub != nil ? 5 : 3
             let thumb: CGFloat = scrub != nil ? 8 : showThumb ? 6 : 0
             ZStack(alignment: .leading) {
-                Rectangle().fill(.white.opacity(0.28)).frame(height: h)
-                Rectangle().fill(.white.opacity(0.5)).frame(width: w * min(max(clock.buffered / dur, 0), 1), height: h)
-                Rectangle().fill(Theme.accent).frame(width: w * shown, height: h)
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(.white.opacity(0.28)).frame(height: h)
+                    Rectangle().fill(.white.opacity(0.5)).frame(width: w * min(max(clock.buffered / dur, 0), 1), height: h)
+                    Rectangle().fill(Theme.accent).frame(width: w * shown, height: h)
+                }
+                .frame(width: w, alignment: .leading)
+                .mask { ChapterCuts(starts: chapterStarts) }
                 // SponsorBlock segments in their colours, highlights as a short tick
                 // (only once the length is known: before, every segment would span the bar)
                 ForEach(clock.duration > 0 ? model.segments : []) { seg in
@@ -539,6 +581,12 @@ struct Seekbar: View {
             )
         }
         .frame(height: 24)
+    }
+
+    /// Where chapters start, as fractions (not at the very ends; none before the length is known).
+    private var chapterStarts: [Double] {
+        guard seekbarChapters, !hideChapters, clock.duration > 0, let chapters = model.watch?.chapters else { return [] }
+        return chapters.map { $0.start / clock.duration }.filter { $0 > 0.002 && $0 < 0.998 }
     }
 }
 

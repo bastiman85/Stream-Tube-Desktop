@@ -4,7 +4,7 @@ import SwiftUI
 /// `qualityMobile`, `rememberQuality`, `defaultSpeed`, `rememberSpeedPerChannel`,
 /// `autoplayNext`, `loop`, `resumePlayback`, `audioOnly`, `forceOriginalAudio`,
 /// `backgroundPlay`, `autoPip`, `rotateToFullscreen`, `controlsTimeoutSec`,
-/// `showTitleInPlayer`, `seekbarThumbnails`).
+/// `showTitleInPlayer`, `seekbarThumbnails`, `seekbarChapters`).
 enum PlayerPrefs {
     static let qualityWifi = "qualityWifi"
     static let qualityMobile = "qualityMobile"
@@ -28,6 +28,7 @@ enum PlayerPrefs {
     static let controlsTimeout = "controlsTimeoutSec"
     static let showTitleInPlayer = "showTitleInPlayer"
     static let seekbarThumbnails = "seekbarThumbnails"
+    static let seekbarChapters = "seekbarChapters"
 
     static let defaultQualityMobile = 480
     static let defaultControlsTimeout = 3
@@ -107,8 +108,8 @@ enum ResumePositions {
 }
 
 /// Player settings (Android `playerItems`). Left out: "Preferred codec" (AVPlayer picks the
-/// codec of an HLS variant itself), "End screen cards" (the app has no end screens), "Mini
-/// player style" (only the docked bar) and "Chapters on the seek bar" (no chapters on iOS).
+/// codec of an HLS variant itself), "End screen cards" (the app has no end screens) and "Mini
+/// player style" (only the docked bar).
 struct PlayerSettings: View {
     @AppStorage(PlayerPrefs.qualityWifi) private var qualityWifi = 0
     @AppStorage(PlayerPrefs.qualityMobile) private var qualityMobile = PlayerPrefs.defaultQualityMobile
@@ -126,6 +127,7 @@ struct PlayerSettings: View {
     @AppStorage(PlayerPrefs.controlsTimeout) private var timeout = PlayerPrefs.defaultControlsTimeout
     @AppStorage(PlayerPrefs.showTitleInPlayer) private var showTitle = true
     @AppStorage(PlayerPrefs.seekbarThumbnails) private var thumbnails = true
+    @AppStorage(PlayerPrefs.seekbarChapters) private var seekbarChapters = true
 
     var body: some View {
         PrefGroup(title: "Quality")
@@ -149,6 +151,7 @@ struct PlayerSettings: View {
         PrefChoice(title: "Hide controls after", options: PlayerPrefs.timeouts.map { ($0, "\($0) seconds") }, value: $timeout)
         PrefToggle(title: "Show video title in player", on: "The title shows in the top corner of the player", off: "The player shows no title", value: $showTitle)
         PrefToggle(title: "Seek bar preview thumbnails", on: "Dragging the seek bar shows a preview frame", off: "Dragging shows only the time", value: $thumbnails)
+        PrefToggle(title: "Chapters on the seek bar", on: "The seek bar is split at chapters", off: "The seek bar is one line", value: $seekbarChapters)
     }
 
     /// Android's `floatChoice`: a speed off the list shows as the nearest one.

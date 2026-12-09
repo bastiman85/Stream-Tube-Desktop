@@ -34,7 +34,23 @@ struct Watch: Decodable {
     let comment_count: String
     /// the first page of comments, for `Core.comments`
     let comments_token: String?
+    /// the player bar's chapters, else the description's (ios/core `chapters::Chapter`)
+    let chapters: [Chapter]
     let related: [Video]
+}
+
+/// A chapter of the video (Android `Chapter`).
+struct Chapter: Decodable, Hashable {
+    let title: String
+    /// seconds
+    let start: Double
+    /// empty for chapters from the description
+    let thumbnail: String
+}
+
+extension [Chapter] {
+    /// The chapter playing at `seconds` (Android: the last one starting at or before it).
+    func at(_ seconds: Double) -> Chapter? { last { $0.start <= seconds } }
 }
 
 /// A comment or reply (ios/core `comments::Comment`).

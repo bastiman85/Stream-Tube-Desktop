@@ -9,6 +9,8 @@ import SwiftUI
 final class PlayerModel: ObservableObject {
     @Published private(set) var video: Video?
     @Published private(set) var watch: Watch?
+    /// the chapters panel over the watch page (opened from its row or the player's chapter title)
+    @Published var chaptersOpen = false
     @Published private(set) var error: String?
     @Published var expanded = false
     @Published private(set) var isPlaying = false
@@ -266,6 +268,7 @@ final class PlayerModel: ObservableObject {
         if remember, let current = video, current.id != v.id { back.append(current) }
         video = v
         watch = nil
+        chaptersOpen = false
         error = nil
         clock.tick(position: 0, duration: 0, buffered: 0)
         ended = false

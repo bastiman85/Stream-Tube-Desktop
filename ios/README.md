@@ -88,9 +88,14 @@ watch page, classic mini player, search), in its dark and light palettes:
   was left (positions kept on this device), audio only (the manifest's audio rendition
   played alone, the thumbnail in place of the picture), original audio or AVPlayer's own
   pick, background play, automatic PiP, rotate to fullscreen, the controls' timeout, the
-  title in fullscreen and the scrub preview. Not ported: the preferred codec (AVPlayer picks
-  the HLS variant's codec itself), end screen cards (none in the app), the floating mini
-  player and seek bar chapters
+  title in fullscreen, the scrub preview and chapters on the seek bar. Not ported: the
+  preferred codec (AVPlayer picks the HLS variant's codec itself), end screen cards (none in
+  the app) and the floating mini player
+- chapters, as on Android (`core/src/chapters.rs`: the player bar's chapters, else the macro
+  markers, else "0:00 Intro" lines in the description): a row of chapter cards on the watch
+  page with "View all", a chapters panel (the playing one highlighted, a tap jumps to it),
+  the chapter's title beside the time in the player, gaps in the seek bar where chapters
+  start and the chapter in the scrub preview; Settings > Feed & content "Hide chapters"
 - dubbed videos play their original audio: YouTube lists every dub in the HLS manifest with
   `DEFAULT=NO`, so AVPlayer would take the first (Arabic); the core
   (`core/src/captions.rs`) reads the manifest's `YT-EXT-XTAGS` (`acont=original`) and the

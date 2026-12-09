@@ -19,6 +19,7 @@ struct WatchView: View {
     @AppStorage(FeedPrefs.hideComments) private var hideComments = false
     @AppStorage(FeedPrefs.hideRelated) private var hideRelated = false
     @AppStorage(FeedPrefs.hideDescription) private var hideDescription = false
+    @AppStorage(FeedPrefs.hideChapters) private var hideChapters = false
     @AppStorage(RYDPrefs.enabled) private var rydEnabled = true
     @AppStorage(RYDPrefs.percentage) private var rydPercentage = false
     /// Return YouTube Dislike's votes for the video on the page
@@ -42,6 +43,9 @@ struct WatchView: View {
             }
         }
         .onChange(of: model.video?.id) { comments = nil }
+        // one panel at a time
+        .onChange(of: model.chaptersOpen) { if model.chaptersOpen { comments = nil } }
+        .onChange(of: comments?.id) { if comments != nil { model.chaptersOpen = false } }
         .background(Theme.bg)
         .offset(y: max(drag, 0))
         .sheet(isPresented: $showDescription) { DescriptionSheet(watch: model.watch, video: model.video) }
@@ -116,7 +120,12 @@ struct WatchView: View {
                     .id(comments.id)
                     .transition(.move(edge: .bottom))
             }
+            if model.chaptersOpen && !hideChapters {
+                ChaptersPanel { withAnimation(.easeOut(duration: 0.2)) { model.chaptersOpen = false } }
+                    .transition(.move(edge: .bottom))
+            }
         }
+        .animation(.easeOut(duration: 0.25), value: model.chaptersOpen)
         .clipped()
         .underSideBar()
     }
@@ -242,6 +251,11 @@ struct WatchView: View {
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)
+            }
+
+            // chapters (Android: under the comments teaser)
+            if let chapters = w?.chapters, !chapters.isEmpty, !hideChapters {
+                ChaptersShelf(chapters: chapters, video: video) { model.chaptersOpen = true }
             }
 
             // related videos, the same cards as Home (their own column when sideways)

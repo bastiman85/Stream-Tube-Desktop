@@ -15,6 +15,7 @@
 
 mod account;
 mod captions;
+mod chapters;
 mod channel;
 mod comments;
 mod downloads;
@@ -64,6 +65,8 @@ pub struct Watch {
     pub comment_count: String,
     /// the first page of comments, for `comments::comments`
     pub comments_token: Option<String>,
+    /// the player bar's chapters, else the description's
+    pub chapters: Vec<chapters::Chapter>,
     pub related: Vec<Video>,
 }
 
@@ -499,6 +502,7 @@ pub fn watch(video_id: &str) -> Result<Watch> {
             .unwrap_or_default();
     }
     w.comments_token = comments_token(&results);
+    w.chapters = chapters::parse(&r, &w.description);
     if let Some(sr) = results.pointer("/secondaryResults") {
         collect_videos(sr, &mut w.related);
     }

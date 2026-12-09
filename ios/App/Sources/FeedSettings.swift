@@ -16,6 +16,7 @@ enum FeedPrefs {
     static let hideComments = "hideComments"
     static let hideRelated = "hideRelated"
     static let hideDescription = "hideDescription"
+    static let hideChapters = "hideChapters"
     /// a JSON array of strings
     static let blockedKeywords = "blockedKeywords"
     /// a JSON array of `BlockedChannel`
@@ -118,6 +119,7 @@ struct FeedSettings: View {
     @AppStorage(FeedPrefs.hideComments) private var hideComments = false
     @AppStorage(FeedPrefs.hideRelated) private var hideRelated = false
     @AppStorage(FeedPrefs.hideDescription) private var hideDescription = false
+    @AppStorage(FeedPrefs.hideChapters) private var hideChapters = false
 
     var body: some View {
         PrefGroup(title: "Home")
@@ -137,6 +139,7 @@ struct FeedSettings: View {
         PrefToggle(title: "Hide comments", on: "The comments section is hidden", off: "Comments are shown", value: $hideComments)
         PrefToggle(title: "Hide related videos", on: "No suggestions under the video", off: "Related videos are shown", value: $hideRelated)
         PrefToggle(title: "Hide description", on: "The description box is hidden", off: "The description box is shown", value: $hideDescription)
+        PrefToggle(title: "Hide chapters", on: "Chapters are hidden from the page and the seek bar", off: "Chapters are shown", value: $hideChapters)
         PrefGroup(title: "Filters")
         BlockedKeywords()
         BlockedChannels()
