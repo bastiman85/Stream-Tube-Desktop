@@ -106,6 +106,13 @@ struct RootView: View {
         // fullscreen stays upright on a half open Duo held upright (TabletopPlayer)
         .onChange(of: fold.upright, initial: true) { _, upright in model.stayUpright = upright }
         .environment(\.sideBar, sideBar)
+        // the video menu's queue and "Play as audio" (kept apart from other menu actions)
+        .transformEnvironment(\.videoMenuActions) {
+            let actions = model.menuActions
+            $0.playNext = actions.playNext
+            $0.addToQueue = actions.addToQueue
+            $0.playAsAudio = actions.playAsAudio
+        }
         .background(HingeReader(halfOpen: $fold.halfOpen))
         .background(SideBarReader(sideBar: $sideBar).ignoresSafeArea())
         .background(

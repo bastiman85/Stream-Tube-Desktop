@@ -15,6 +15,8 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var isPlaying = false
     /// Picture in Picture is showing the video (the inline views then give it up)
     @Published var pipActive = false
+    /// the one Picture in Picture controller, on the newest picture on screen
+    lazy var pip = PiPHub(model: self)
     /// In the background without PiP: the player is taken off every view, or iOS
     /// pauses it along with the hidden picture; the sound goes on
     @Published private(set) var detached = false
@@ -836,26 +838,81 @@ final class PlayerModel: ObservableObject {
     }
 }
 
-/// Keeps `pipActive` in step and brings the watch page back when PiP is closed with
-/// its "return to app" button.
-final class PiPDelegate: NSObject, AVPictureInPictureControllerDelegate {
-    let model: PlayerModel
-    var pip: AVPictureInPictureController?
+/// The one Picture in Picture controller. It sits on the newest picture on screen (the
+/// fullscreen layer over the watch page, the mini player once the page is minimized) and
+/// is never given up while PiP shows: a picture rebuilt under PiP (minimizing, the app
+/// going to the background, the iPhone Duo's side bar) used to take its own controller
+/// with it, which left `pipActive` stuck and no later PiP could start.
+/// Also keeps `pipActive` in step and brings the watch page back with "return to app".
+@MainActor
+final class PiPHub: NSObject, AVPictureInPictureControllerDelegate {
+    unowned let model: PlayerModel
+    private var controller: AVPictureInPictureController?
+    /// the layer the controller is on, kept while PiP shows even if its view is gone
+    private var held: AVPlayerLayer?
+    /// the pictures on screen, oldest first
+    private var layers: [Weak] = []
+    private struct Weak { weak var layer: AVPlayerLayer? }
+
+    /// Settings > Player > "Picture-in-picture", off for audio only (no picture)
+    var auto = true {
+        didSet { if controller?.canStartPictureInPictureAutomaticallyFromInline != auto { controller?.canStartPictureInPictureAutomaticallyFromInline = auto } }
+    }
 
     init(model: PlayerModel) { self.model = model }
 
-    private func set(_ active: Bool) { MainActor.assumeIsolated { model.log("pip active=\(active)"); model.pipActive = active } }
-    private func restore(_ done: @escaping (Bool) -> Void) {
+    func add(_ layer: AVPlayerLayer) {
+        layers.append(Weak(layer: layer))
+        rebind()
+    }
+
+    func remove(_ layer: AVPlayerLayer) {
+        layers.removeAll { $0.layer == nil || $0.layer === layer }
+        rebind()
+    }
+
+    /// Points the controller at the newest picture. While PiP shows it stays where it is,
+    /// except just before PiP returns to the app (`toSource`), so the window goes back
+    /// into a picture on screen, not into one that was taken away meanwhile.
+    private func rebind(toSource: Bool = false) {
+        guard toSource || !model.pipActive, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        layers.removeAll { $0.layer == nil }
+        guard let top = layers.last?.layer else { return }
+        if let c = controller {
+            guard c.contentSource?.playerLayer !== top else { return }
+            c.contentSource = .init(playerLayer: top)
+        } else {
+            let c = AVPictureInPictureController(contentSource: .init(playerLayer: top))
+            c.canStartPictureInPictureAutomaticallyFromInline = auto
+            c.delegate = self
+            controller = c
+        }
+        held = top
+        model.log("pip on picture \(layers.count) of \(layers.count)")
+    }
+
+    private func set(_ active: Bool) {
+        model.log("pip active=\(active)")
+        model.pipActive = active
+        if !active { rebind() }
+    }
+
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
+        MainActor.assumeIsolated { set(true) }
+    }
+    nonisolated func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        MainActor.assumeIsolated { model.log("pip failed: \(error)") }
+    }
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+        MainActor.assumeIsolated { set(false) }
+    }
+    nonisolated func pictureInPictureController(_ c: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void) {
         MainActor.assumeIsolated {
             withAnimation(.spring(duration: 0.3)) { model.expanded = true }
+            rebind(toSource: true)
         }
         done(true)
     }
-
-    func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) { set(true) }
-    func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) { MainActor.assumeIsolated { model.log("mini pip failed: \(error)") } }
-    func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) { set(false) }
-    func pictureInPictureController(_ c: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void) { restore(done) }
 }
 
 /// The video picture (the watch page under `PlayerControls`, fullscreen, the mini
@@ -873,8 +930,6 @@ struct PlayerSurface: UIViewRepresentable {
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 
-    func makeCoordinator() -> PiPDelegate { PiPDelegate(model: model) }
-
     func makeUIView(context: Context) -> LayerView {
         let v = LayerView()
         v.backgroundColor = .black
@@ -884,12 +939,15 @@ struct PlayerSurface: UIViewRepresentable {
         v.isUserInteractionEnabled = false
         v.playerLayer.videoGravity = .resizeAspect
         v.playerLayer.player = model.detached ? nil : model.player
-        if AVPictureInPictureController.isPictureInPictureSupported(), let pip = AVPictureInPictureController(playerLayer: v.playerLayer) {
-            pip.canStartPictureInPictureAutomaticallyFromInline = autoPip && !model.audioOnly
-            pip.delegate = context.coordinator
-            context.coordinator.pip = pip
-        }
+        model.pip.auto = autoPip && !model.audioOnly
+        model.pip.add(v.playerLayer)
         return v
+    }
+
+    func makeCoordinator() -> PlayerModel { model }
+
+    static func dismantleUIView(_ v: LayerView, coordinator model: PlayerModel) {
+        MainActor.assumeIsolated { model.pip.remove(v.playerLayer) }
     }
 
     func updateUIView(_ v: LayerView, context: Context) {
@@ -898,9 +956,6 @@ struct PlayerSurface: UIViewRepresentable {
         let gravity: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
         if v.playerLayer.videoGravity != gravity { v.playerLayer.videoGravity = gravity }
         // audio only has no picture for the window
-        let auto = autoPip && !model.audioOnly
-        if let pip = context.coordinator.pip, pip.canStartPictureInPictureAutomaticallyFromInline != auto {
-            pip.canStartPictureInPictureAutomaticallyFromInline = auto
-        }
+        model.pip.auto = autoPip && !model.audioOnly
     }
 }
