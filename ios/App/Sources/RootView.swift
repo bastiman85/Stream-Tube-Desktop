@@ -33,6 +33,7 @@ struct RootView: View {
     @State private var sideBar = SideBar()
     @AppStorage(FeedPrefs.hideShortsNavButton) private var hideShortsTab = false
     @AppStorage(PlayerPrefs.rotateToFullscreen) private var rotate = true
+    @AppStorage(ShortsPrefs.fullscreen) private var shortsFullscreen = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -45,17 +46,18 @@ struct RootView: View {
                     } else {
                         switch tab {
                         case .home: HomeView(openSearch: { searching = true })
-                        case .shorts: ShortsView(openSearch: { searching = true })
+                        case .shorts: ShortsView(openSearch: { searching = true }, goHome: { tab = .home })
                         case .subscriptions: SubscriptionsView(openSearch: { searching = true })
                         case .you: LibraryView(openSearch: { searching = true })
                         }
                     }
                 }
                 .frame(maxHeight: .infinity)
-                if model.video != nil && !model.expanded {
+                // Settings > Shorts > "Full screen Shorts": neither under Shorts
+                if model.video != nil && !model.expanded && !shortsImmersive {
                     MiniPlayer().transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                if !searching {
+                if !searching && !shortsImmersive {
                     BottomNav(tab: $tab)
                 }
             }
@@ -129,6 +131,11 @@ struct RootView: View {
         // "Hide Shorts button": off the Shorts tab when it goes
         .onChange(of: hideShortsTab, initial: true) { if hideShortsTab && tab == .shorts { tab = .home } }
     }
+}
+
+extension RootView {
+    /// the Shorts tab on screen with "Full screen Shorts" on
+    private var shortsImmersive: Bool { shortsFullscreen && tab == .shorts && !searching }
 }
 
 struct BottomNav: View {
