@@ -709,7 +709,7 @@ private struct Choice: View {
 }
 
 /// One frame of a storyboard sheet: the sheet is fetched once and kept while the app runs.
-private struct StoryboardFrame: View {
+struct StoryboardFrame: View {
     let url: URL
     let rect: CGRect
     /// the sheet fetched, for the URL it came from

@@ -29,6 +29,8 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var ended = false
     /// the player fills the screen, turned sideways
     @Published var fullscreen = false
+    /// fullscreen doesn't turn sideways (the iPhone Duo upright and half open: RootView)
+    var stayUpright = false
     @Published private(set) var speed: Float = 1
     @Published var loop = false
     /// "Zoom to fill": crop the picture to the screen instead of letterboxing it
@@ -456,6 +458,7 @@ final class PlayerModel: ObservableObject {
     /// Turns the player sideways to fill the screen, or back upright.
     func setFullscreen(_ on: Bool) {
         withAnimation(.easeInOut(duration: 0.25)) { fullscreen = on }
+        guard !stayUpright else { return }
         // TODO: Modernization - this walks the app's scenes for the first one, which can be
         // another window's on iPad; pass the watch page's own window scene in instead, and
         // consider `prefersInterfaceOrientationLocked` (iOS 26+) for the sideways lock.

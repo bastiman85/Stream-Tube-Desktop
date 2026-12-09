@@ -67,12 +67,20 @@ struct RootView: View {
 
             // Android's fullscreen: the player alone, sideways, over everything
             if model.fullscreen && model.video != nil {
-                // the picture fills the screen; the controls stay inside the safe area, clear
-                // of the camera (the iPhone Duo's front screen has it in the corner)
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    PlayerSurface(model: model, fill: model.zoom).ignoresSafeArea()
-                    PlayerControls(model: model, fullscreen: true)
+                Group {
+                    if fold.upright {
+                        // the iPhone Duo upright and half open: video above the fold, large
+                        // controls below it
+                        TabletopPlayer(model: model)
+                    } else {
+                        // the picture fills the screen; the controls stay inside the safe area,
+                        // clear of the camera (the iPhone Duo's front screen has it in the corner)
+                        ZStack {
+                            Color.black.ignoresSafeArea()
+                            PlayerSurface(model: model, fill: model.zoom).ignoresSafeArea()
+                            PlayerControls(model: model, fullscreen: true)
+                        }
+                    }
                 }
                 .statusBarHidden()
                 .persistentSystemOverlays(.hidden)
@@ -85,6 +93,8 @@ struct RootView: View {
             }
         }
         .environment(\.fold, fold)
+        // fullscreen stays upright on a half open Duo held upright (TabletopPlayer)
+        .onChange(of: fold.upright, initial: true) { _, upright in model.stayUpright = upright }
         .environment(\.sideBar, sideBar)
         .background(HingeReader(halfOpen: $fold.halfOpen))
         .background(SideBarReader(sideBar: $sideBar).ignoresSafeArea())
@@ -162,6 +172,9 @@ struct MainTopBar: View {
 struct Fold: Equatable {
     var halfOpen = false
     var window: CGSize = .zero
+
+    /// half open and held upright: the fold runs across, like a small laptop
+    var upright: Bool { halfOpen && window.height > window.width }
 }
 
 extension EnvironmentValues {
