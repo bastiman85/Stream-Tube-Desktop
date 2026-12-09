@@ -1,18 +1,22 @@
 import AVFoundation
+import MediaPlayer
 import SwiftUI
 
 /// The see-through dark circle behind each control, as in YouTube's 2025 player.
 private let controlBg = Color.black.opacity(0.4)
 
 /// Everything drawn over the video (Android `ui/screens/watch/PlayerControls.kt`): the
-/// controls shade, double-tap seeking, hold for 2x, the captions, the seek bar with the
-/// scrub time, the settings sheet, and the error overlay.
+/// controls shade, double-tap seeking, hold for speed, the fullscreen swipes (brightness,
+/// volume, down to leave), the captions, the seek bar with the scrub time, the settings
+/// sheet, and the error overlay.
 struct PlayerControls: View {
     @ObservedObject var model: PlayerModel
     let fullscreen: Bool
     var onCollapse: () -> Void = {}
 
     private enum Side { case back, forward }
+    /// what a vertical drag in fullscreen does (Android: modes 1, 2 and 3)
+    private enum Swipe { case brightness, volume, dismiss }
 
     @State private var visible = true
     /// bumped on every interaction, restarting the auto-hide
@@ -30,16 +34,27 @@ struct PlayerControls: View {
     @State private var pendingTap: Task<Void, Never>?
     @State private var pressTask: Task<Void, Never>?
     @State private var pressed = false
+    // fullscreen swipes: the mode, its level (0...1) and the drag's last height
+    @State private var swipe: Swipe?
+    @State private var swipeLevel: Double = 0
+    @State private var swipeLastY: CGFloat = 0
+    @State private var levels = DeviceLevels()
 
-    /// Android's defaults: `doubleTapSeekSec`, `controlsTimeoutSec`
-    private let step = 10
+    @AppStorage(GesturePrefs.doubleTapSeek) private var step = GesturePrefs.defaultSeek
+    @AppStorage(GesturePrefs.holdForSpeed) private var holdForSpeed = true
+    @AppStorage(GesturePrefs.holdSpeed) private var holdSpeed = GesturePrefs.defaultHoldSpeed
+    @AppStorage(GesturePrefs.swipeBrightness) private var swipeBrightness = true
+    @AppStorage(GesturePrefs.swipeVolume) private var swipeVolume = true
+    @AppStorage(GesturePrefs.swipeToDismiss) private var swipeToDismiss = true
+
+    /// Android's default `controlsTimeoutSec`
     private let timeout: Double = 3
     private let doubleTap: Double = 0.3
 
     var body: some View {
         GeometryReader { g in
             ZStack {
-                gestureLayer(width: g.size.width)
+                gestureLayer(size: g.size)
                 // double-tap seek feedback
                 if seekSide == .back {
                     SeekRipple(seconds: seekAmount, forward: false)
@@ -53,11 +68,23 @@ struct PlayerControls: View {
                 }
                 if holding {
                     Pill {
-                        Text("2x").font(.system(size: 14, weight: .semibold))
+                        Text(PlayerSettingsSheet.speed(Float(holdSpeed))).font(.system(size: 14, weight: .semibold))
                         Image(systemName: "forward.fill").font(.system(size: 14))
                     }
                     .frame(maxHeight: .infinity, alignment: .top).padding(.top, 14)
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .allowsHitTesting(false)
+                }
+                // brightness / volume while swiping
+                if swipe == .brightness || swipe == .volume {
+                    Pill {
+                        Image(systemName: swipe == .brightness ? "sun.max.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 16)).frame(width: 22)
+                        Capsule().fill(.white.opacity(0.3)).frame(width: 120, height: 4)
+                            .overlay(alignment: .leading) { Capsule().fill(.white).frame(width: 120 * swipeLevel, height: 4) }
+                            .padding(.leading, 6)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, 24)
                     .allowsHitTesting(false)
                 }
                 // always in the tree, faded: a removal transition here could linger on
@@ -163,28 +190,41 @@ struct PlayerControls: View {
     // MARK: gestures
 
     /// YouTube's taps (Android's gesture layer): one tap shows or hides the controls; a
-    /// double tap on the left or right 40 % seeks; while that seek shows, each further
-    /// tap on the same side seeks again at once; a double tap in the middle plays or
-    /// pauses; holding plays at 2x until the finger lifts.
-    private func gestureLayer(width: CGFloat) -> some View {
+    /// double tap on the left or right 40 % seeks (Settings > Gestures: 5 to 30 s); while
+    /// that seek shows, each further tap on the same side seeks again at once; a double tap
+    /// in the middle plays or pauses; holding plays faster until the finger lifts.
+    /// In fullscreen a vertical drag changes the brightness on the left, the volume on the
+    /// right, and anywhere else (or low down) a drag down leaves fullscreen.
+    private func gestureLayer(size: CGSize) -> some View {
         Color.clear
             .contentShape(Rectangle())
+            .background { if fullscreen { DeviceLevelsHost(levels: levels).frame(width: 1, height: 1) } }
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { v in
-                        guard !pressed else {
-                            // moved away: no hold, no tap
-                            if hypot(v.translation.width, v.translation.height) > 12 { pressTask?.cancel() }
+                        guard pressed else {
+                            pressed = true
+                            pressTask = Task {
+                                try? await Task.sleep(for: .milliseconds(500))
+                                guard !Task.isCancelled, holdForSpeed, model.isPlaying, !(model.video?.is_live ?? false) else { return }
+                                pendingTap?.cancel()
+                                holding = true
+                                visible = false
+                                model.holdSpeed(true)
+                                model.player.rate = Float(holdSpeed)
+                            }
                             return
                         }
-                        pressed = true
-                        pressTask = Task {
-                            try? await Task.sleep(for: .milliseconds(500))
-                            guard !Task.isCancelled, model.isPlaying, !(model.video?.is_live ?? false) else { return }
-                            pendingTap?.cancel()
-                            holding = true
-                            visible = false
-                            model.holdSpeed(true)
+                        if let swipe {
+                            swiped(swipe, to: v.translation.height, height: size.height)
+                            return
+                        }
+                        // moved away: no hold, no tap; in fullscreen a vertical drag swipes
+                        guard !holding, hypot(v.translation.width, v.translation.height) > 12 else { return }
+                        pressTask?.cancel()
+                        if fullscreen && abs(v.translation.height) > abs(v.translation.width) {
+                            startSwipe(at: v.startLocation, size: size)
+                            swipeLastY = v.translation.height
                         }
                     }
                     .onEnded { v in
@@ -195,10 +235,50 @@ struct PlayerControls: View {
                             model.holdSpeed(false)
                             return
                         }
+                        if let mode = swipe {
+                            swipe = nil
+                            // Android: down more than a tenth of the height
+                            if mode == .dismiss && swipeToDismiss && v.translation.height > size.height * 0.1 {
+                                model.setFullscreen(false)
+                            }
+                            return
+                        }
                         guard hypot(v.translation.width, v.translation.height) < 12 else { return }
-                        tap(at: v.location.x, width: width)
+                        tap(at: v.location.x, width: size.width)
                     }
             )
+    }
+
+    /// Android's zones: the bottom 28 % and the middle leave fullscreen; the left 28 % is
+    /// brightness and the right 28 % volume, when they are on.
+    private func startSwipe(at p: CGPoint, size: CGSize) {
+        if p.y > size.height * 0.72 {
+            swipe = .dismiss
+        } else if p.x < size.width * 0.28 && swipeBrightness {
+            swipe = .brightness
+            swipeLevel = levels.brightness
+        } else if p.x > size.width * 0.72 && swipeVolume {
+            swipe = .volume
+            swipeLevel = levels.volume
+        } else {
+            swipe = .dismiss
+        }
+    }
+
+    /// A full swipe over 80 % of the height goes from 0 to 1, as on Android.
+    private func swiped(_ mode: Swipe, to y: CGFloat, height: CGFloat) {
+        let dy = y - swipeLastY
+        swipeLastY = y
+        switch mode {
+        case .brightness:
+            swipeLevel = min(max(swipeLevel - dy / (max(height, 1) * 0.8), 0.01), 1)
+            levels.setBrightness(swipeLevel)
+        case .volume:
+            swipeLevel = min(max(swipeLevel - dy / (max(height, 1) * 0.8), 0), 1)
+            levels.setVolume(swipeLevel)
+        case .dismiss:
+            break
+        }
     }
 
     private func tap(at x: CGFloat, width: CGFloat) {
@@ -455,6 +535,76 @@ struct Seekbar: View {
         }
         .frame(height: 24)
     }
+}
+
+/// The screen's brightness and the system volume, for the fullscreen swipes.
+///
+/// Brightness: `UIScreen.brightness` of the player's own window scene. It is system-wide on
+/// iOS (Android sets only the app window's), so the brightness from before the first swipe
+/// comes back when the app leaves the foreground.
+///
+/// Volume: iOS has no public setter for the system volume. `MPVolumeView` is the
+/// sanctioned control for it; a nearly invisible one sits in the fullscreen player and its
+/// slider is moved. That changes the real output volume (the hardware buttons and Control
+/// Center follow) and, with the view on screen, iOS shows no volume HUD over the video.
+/// The alternative, `AVPlayer.volume`, only scales this player under the system level, so
+/// a swipe could never go louder than the buttons have set.
+@MainActor final class DeviceLevels {
+    fileprivate weak var host: UIView?
+    fileprivate weak var volumeView: MPVolumeView?
+
+    /// the brightness before the app changed it, restored when the app leaves
+    private static var system: (screen: UIScreen, value: CGFloat)?
+    private static var observer: NSObjectProtocol?
+
+    private var screen: UIScreen? { host?.window?.windowScene?.screen }
+
+    var brightness: Double { Double(screen?.brightness ?? 0.5) }
+
+    func setBrightness(_ value: Double) {
+        guard let screen else { return }
+        if Self.system == nil {
+            Self.system = (screen, screen.brightness)
+            Self.observer = Self.observer ?? NotificationCenter.default.addObserver(
+                forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    guard let system = DeviceLevels.system else { return }
+                    system.screen.brightness = system.value
+                    DeviceLevels.system = nil
+                }
+            }
+        }
+        screen.brightness = CGFloat(value)
+    }
+
+    var volume: Double { Double(AVAudioSession.sharedInstance().outputVolume) }
+
+    func setVolume(_ value: Double) {
+        guard let slider = volumeView?.subviews.lazy.compactMap({ $0 as? UISlider }).first else { return }
+        slider.value = Float(value)
+        slider.sendActions(for: .valueChanged)
+    }
+}
+
+/// Puts the hidden `MPVolumeView` in the window and hands `DeviceLevels` its view.
+private struct DeviceLevelsHost: UIViewRepresentable {
+    let levels: DeviceLevels
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        view.isUserInteractionEnabled = false
+        let volume = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        // not hidden and not fully transparent, or iOS treats it as gone and shows its HUD
+        volume.alpha = 0.01
+        view.addSubview(volume)
+        view.clipsToBounds = true
+        levels.host = view
+        levels.volumeView = volume
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 
 /// `CircleButton`: an icon on the see-through dark circle.
