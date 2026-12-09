@@ -5,7 +5,8 @@ import UIKit
 
 /// What the video menu hands to the rest of the app, set with
 /// `.environment(\.videoMenuActions, ...)` above the cards. Each item shows only when its
-/// action is set, so these stay hidden until the player and a channel page have them.
+/// action is set, so these stay hidden until the player has them; "Go to channel" opens
+/// the channel page (`ChannelRouter`) unless a list sets it to nil.
 struct VideoMenuActions {
     /// Android's "Play next in queue" and "Add to queue": set them only while something
     /// plays (Android shows them then); the action also toasts "Playing next" / "Added to queue"
@@ -13,8 +14,9 @@ struct VideoMenuActions {
     var addToQueue: ((Video) -> Void)?
     /// Android's "Play as audio": opens the video with the player in audio-only mode
     var playAsAudio: ((Video) -> Void)?
-    /// Android's "Go to channel" (`video.channel_id`, `video.channel`): for the channel page
-    var openChannel: ((Video) -> Void)?
+    /// Android's "Go to channel" (`video.channel_id`, or the name when a card has no id):
+    /// the channel page
+    var openChannel: ((Video) -> Void)? = { video in MainActor.assumeIsolated { ChannelRouter.shared.open(video) } }
 }
 
 private struct VideoMenuActionsKey: EnvironmentKey {
@@ -65,8 +67,8 @@ struct VideoMenuItems: View {
         }
         ShareLink(item: URL(string: "https://youtu.be/\(video.id)")!) { Label("Share", systemImage: "arrowshape.turn.up.right") }
         if !video.channel.isEmpty {
-            // the channel page, once there is one
-            if let openChannel = actions.openChannel, !video.channel_id.isEmpty {
+            // the channel page (found by name when the card has no channel id)
+            if let openChannel = actions.openChannel {
                 Button { openChannel(video) } label: { Label("Go to channel", systemImage: "person.crop.square") }
             }
             // its videos leave the feeds

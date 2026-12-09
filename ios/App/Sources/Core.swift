@@ -225,6 +225,61 @@ struct PlaylistPage: Decodable {
     let continuation: String?
 }
 
+/// A channel's page (ios/core `channel::Channel`): the header, the tabs and the Home tab.
+struct ChannelPage: Decodable {
+    let id: String
+    let name: String
+    /// "@mkbhd"
+    let handle: String
+    let avatar: String
+    let banner: String
+    /// "21.5M subscribers", as YouTube words it; empty when hidden
+    let subscribers: String
+    /// "1.8K videos"
+    let video_count: String
+    let description: String
+    let tabs: [ChannelTab]
+    /// the Home tab: the featured video, then the channel's shelves
+    let featured: Video?
+    let shelves: [ChannelShelf]
+}
+
+/// One of a channel's tabs (ios/core `channel::ChannelTab`).
+struct ChannelTab: Decodable, Hashable {
+    /// in the content language
+    let title: String
+    /// what the tab is in any language: "featured", "videos", "shorts", "streams", "playlists", ...
+    let kind: String
+    /// what `Core.channelTab` loads it with
+    let params: String?
+}
+
+/// A Home tab shelf (ios/core `channel::Shelf`).
+struct ChannelShelf: Decodable {
+    let title: String
+    /// a row of Shorts
+    let shorts: Bool
+    let videos: [Video]
+    let playlists: [Playlist]
+    let channels: [ChannelRef]
+}
+
+/// A channel a page links to (ios/core `channel::ChannelRef`).
+struct ChannelRef: Decodable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let avatar: String
+    let subscribers: String
+}
+
+/// A page of a channel's tab (ios/core `channel::ChannelItems`).
+struct ChannelItems: Decodable {
+    var videos: [Video]
+    var playlists: [Playlist]
+    var channels: [ChannelRef]
+    var continuation: String?
+}
+
 /// A quality a video can be downloaded in: H.264 at that height (ios/core `downloads::Quality`).
 struct DownloadQuality: Decodable, Hashable {
     let height: Int
@@ -499,6 +554,66 @@ enum Core {
         try await Task.detached(priority: .userInitiated) {
             try decode(token.withCString { t in id.withCString { st_playlist(t, $0) } })
         }.value
+    }
+
+    // ---- channels ----
+
+    /// A channel's header, tabs and Home tab.
+    static func channel(_ id: String) async throws -> ChannelPage {
+        try await Task.detached(priority: .userInitiated) { try decode(id.withCString { st_channel($0) }) }.value
+    }
+
+    /// A channel tab's first page (its `params`).
+    static func channelTab(_ id: String, params: String) async throws -> ChannelItems {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(id.withCString { i in params.withCString { st_channel_tab(i, $0) } })
+        }.value
+    }
+
+    /// A channel tab's next page; the cards that don't name their channel get this one's.
+    static func channelMore(_ token: String, channel: ChannelPage) async throws -> ChannelItems {
+        let (id, name, avatar) = (channel.id, channel.name, channel.avatar)
+        return try await Task.detached(priority: .userInitiated) {
+            try decode(token.withCString { t in id.withCString { i in name.withCString { n in avatar.withCString { st_channel_continue(t, i, n, $0) } } } })
+        }.value
+    }
+
+    /// A channel found by its exact name (a Short's player has only the name); nil when none is.
+    static func channelLookup(_ name: String) async throws -> ChannelRef? {
+        try await Task.detached(priority: .userInitiated) { try decodeOptional(name.withCString { st_channel_lookup($0) }) }.value
+    }
+
+    /// A public playlist signed out (a channel's).
+    static func publicPlaylist(_ id: String) async throws -> PlaylistPage {
+        try await Task.detached(priority: .userInitiated) { try decode(id.withCString { st_public_playlist($0) }) }.value
+    }
+
+    /// The next page of a public playlist.
+    static func publicPlaylistMore(_ continuation: String) async throws -> Feed {
+        try await Task.detached(priority: .userInitiated) { try decode(continuation.withCString { st_public_playlist_continue($0) }) }.value
+    }
+
+    /// Whether the account is subscribed to a channel; nil when YouTube didn't say.
+    static func subscribed(_ token: String, channelId: String) async throws -> Bool? {
+        try await Task.detached(priority: .userInitiated) {
+            try decodeOptional(token.withCString { t in channelId.withCString { st_subscribed(t, $0) } })
+        }.value
+    }
+
+    /// Subscribes the account to a channel, or unsubscribes it.
+    static func subscribe(_ token: String, channelId: String, _ on: Bool) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try checkEmpty(token.withCString { t in channelId.withCString { st_subscribe(t, $0, on ? 1 : 0) } })
+        }.value
+    }
+
+    /// A reply whose `ok` may be null: nil then, or its error.
+    private static func decodeOptional<T: Decodable>(_ raw: UnsafeMutablePointer<CChar>?) throws -> T? {
+        guard let raw else { throw CoreError(message: "No reply from the core") }
+        defer { st_free(raw) }
+        let reply = try JSONDecoder().decode(Reply<T>.self, from: Data(String(cString: raw).utf8))
+        if let error = reply.error { throw CoreError(message: error) }
+        return reply.ok
     }
 
     // ---- downloads ----

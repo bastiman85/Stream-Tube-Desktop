@@ -422,6 +422,38 @@ pub fn rate(access_token: &str, video_id: &str, kind: &str) -> Result<()> {
     Ok(())
 }
 
+/// Subscribes the account to a channel (`on`), or unsubscribes it (the desktop app's
+/// `auth::subscribe`, on the TV client).
+pub fn subscribe(access_token: &str, channel_id: &str, on: bool) -> Result<()> {
+    let endpoint = if on { "subscription/subscribe" } else { "subscription/unsubscribe" };
+    tv_call(access_token, endpoint, json!({ "channelIds": [channel_id] }))?;
+    Ok(())
+}
+
+/// Whether the account is subscribed to a channel: the Subscribe button of the channel's
+/// TV page; `None` when the page has none.
+pub fn subscribed(access_token: &str, channel_id: &str) -> Result<Option<bool>> {
+    Ok(parse_subscribed(&tv_call(access_token, "browse", json!({ "browseId": channel_id }))?, channel_id))
+}
+
+/// The channel's `subscribeButtonRenderer`, and its state in the page's entity updates
+/// (`subscriptionStateEntity`, under the button's `subscribedEntityKey`) when there is one.
+fn parse_subscribed(r: &Value, channel_id: &str) -> Option<bool> {
+    let mut buttons = Vec::new();
+    find_all(r, "subscribeButtonRenderer", &mut buttons);
+    let button = buttons.into_iter().find(|b| b.get("channelId").and_then(Value::as_str).is_none_or(|id| id == channel_id))?;
+    let key = button.get("subscribedEntityKey").and_then(Value::as_str);
+    let mut mutations = Vec::new();
+    find_all(r, "mutations", &mut mutations);
+    let entity = mutations
+        .iter()
+        .filter_map(|m| m.as_array())
+        .flatten()
+        .filter(|m| key.is_some() && m.get("entityKey").and_then(Value::as_str) == key)
+        .find_map(|m| m.pointer("/payload/subscriptionStateEntity/subscribed").and_then(Value::as_bool));
+    entity.or_else(|| button.get("subscribed").and_then(Value::as_bool))
+}
+
 /// Channel avatars found so far, for as long as the app runs. Keys: "id:<channel id>" ->
 /// avatar url, and "name:<lowercase name>" -> "<channel id>|<avatar url>" (empty when no
 /// channel has that name), as in the desktop app's `auth::avatar_cache`.
@@ -800,6 +832,23 @@ mod tests {
         assert_eq!(from_tile(&tile(json!([length, watched]))).unwrap().progress, 100);
         // the length badge is still read
         assert_eq!(from_tile(&tile(json!([length, resume(json!(37))]))).unwrap().length, "9:59");
+    }
+
+    #[test]
+    fn reads_whether_the_account_is_subscribed() {
+        // a channel's TV page (signed out: not subscribed)
+        let raw = include_str!("testdata/channel_tv.json");
+        let id = "UCBJycsmduvYEL83R_U4JriQ";
+        assert_eq!(parse_subscribed(&serde_json::from_str(raw).unwrap(), id), Some(false));
+        // the entity has the say when the button and it differ
+        let on: Value = serde_json::from_str(&raw.replace("\"subscribed\":false}}", "\"subscribed\":true}}")).unwrap();
+        assert_eq!(parse_subscribed(&on, id), Some(true));
+        let mut button_only: Value = serde_json::from_str(&raw.replace("\"subscribed\":false,", "\"subscribed\":true,")).unwrap();
+        button_only.as_object_mut().unwrap().remove("frameworkUpdates");
+        assert_eq!(parse_subscribed(&button_only, id), Some(true));
+        // another channel's button, or none
+        assert_eq!(parse_subscribed(&serde_json::from_str(raw).unwrap(), "UCother"), None);
+        assert_eq!(parse_subscribed(&json!({}), id), None);
     }
 
     #[test]

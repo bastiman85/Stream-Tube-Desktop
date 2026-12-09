@@ -10,10 +10,12 @@
 //! `auth.rs`); the core keeps no state on disk, so those calls take the access token.
 //! Downloads (`downloads`) fetch a video's streams into files the app names and keeps.
 //! Captions and the audio tracks of dubbed videos are in `captions`.
+//! A channel's page (header, tabs, Home shelves, paging) is in `channel`.
 //! IPv4 only and the proxy of every HTTP call (Settings > Network) are in `network`.
 
 mod account;
 mod captions;
+mod channel;
 mod comments;
 mod downloads;
 mod network;
@@ -1005,6 +1007,56 @@ pub extern "C" fn st_track_report(access_token: *const c_char, tracker: *const c
         let r: tracking::Report = serde_json::from_str(&arg(report)?)?;
         tracking::report(&a, &t, &r)
     }))
+}
+
+/// A channel's header, tabs and Home tab: `{"ok": Channel}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_channel(channel_id: *const c_char) -> *mut c_char {
+    respond(arg(channel_id).and_then(|id| channel::channel(&id)))
+}
+
+/// A channel tab's first page (a tab's `params`): `{"ok": ChannelItems}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_channel_tab(channel_id: *const c_char, params: *const c_char) -> *mut c_char {
+    respond(arg(channel_id).and_then(|id| arg(params).and_then(|p| channel::channel_tab(&id, &p))))
+}
+
+/// A channel tab's next page: `{"ok": ChannelItems}`; the channel's id, name and avatar go
+/// on the cards that don't name their channel.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_channel_continue(token: *const c_char, channel_id: *const c_char, name: *const c_char, avatar: *const c_char) -> *mut c_char {
+    respond((|| channel::channel_continue(&arg(token)?, &arg(channel_id)?, &arg(name)?, &arg(avatar)?))())
+}
+
+/// A channel found by its exact name: `{"ok": {"id", "name", "avatar", "subscribers"}}` or
+/// `{"ok": null}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_channel_lookup(name: *const c_char) -> *mut c_char {
+    respond(arg(name).and_then(|n| channel::lookup(&n)))
+}
+
+/// A public playlist, signed out: `{"ok": PlaylistPage}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_public_playlist(playlist_id: *const c_char) -> *mut c_char {
+    respond(arg(playlist_id).and_then(|id| channel::playlist(&id)))
+}
+
+/// The next page of a public playlist: `{"ok": Feed}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_public_playlist_continue(token: *const c_char) -> *mut c_char {
+    respond(arg(token).and_then(|t| channel::playlist_continue(&t)))
+}
+
+/// Whether the account is subscribed to a channel: `{"ok": true | false | null}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_subscribed(access_token: *const c_char, channel_id: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(channel_id).and_then(|id| account::subscribed(&a, &id))))
+}
+
+/// Subscribes the account to a channel (`on` non-zero) or unsubscribes it: `{"ok": null}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_subscribe(access_token: *const c_char, channel_id: *const c_char, on: i32) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(channel_id).and_then(|id| account::subscribe(&a, &id, on != 0))))
 }
 
 /// Sets the content language (`hl`, e.g. "sv", "zh-CN") and region (`gl`, e.g. "SE")

@@ -23,6 +23,11 @@ struct VideoCard: View {
                 } else {
                     Avatar(url: video.avatar, size: 36)
                         .frame(width: 48, height: 48)
+                        .contentShape(Circle())
+                        // the channel page (Android's avatar tap)
+                        .onTapGesture { if !video.channel.isEmpty || !video.channel_id.isEmpty { ChannelRouter.shared.open(video) } }
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityLabel(video.channel)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(video.title)

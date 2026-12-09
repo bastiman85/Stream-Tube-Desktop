@@ -381,8 +381,8 @@ extension BackTopBar where Trailing == EmptyView {
     init(title: String, subtitle: String? = nil) { self.init(title: title, subtitle: subtitle) { EmptyView() } }
 }
 
-/// A playlist's videos as the account sees it (Watch later and Liked videos too). Watch
-/// later's ⋮ has YouTube's "Remove watched videos".
+/// A playlist's videos as the account sees it (Watch later and Liked videos too); signed
+/// out, a channel's public playlist. Watch later's ⋮ has YouTube's "Remove watched videos".
 struct PlaylistView: View {
     let playlist: Playlist
     @EnvironmentObject private var account: Account
@@ -431,6 +431,15 @@ struct PlaylistView: View {
             Text("They'll be removed from \(title) on your YouTube account.")
         }
         .task {
+            // signed out, a channel's (public) playlist from the channel page
+            guard account.signedIn else {
+                return await list.loadPublic {
+                    let p = try await Core.publicPlaylist(playlist.id)
+                    page = p
+                    count = nil
+                    return Feed(videos: p.videos, continuation: p.continuation)
+                }
+            }
             await list.load(account) { token in
                 let p = try await Core.playlist(token, id: playlist.id)
                 page = p
@@ -497,6 +506,8 @@ final class SignedInList: ObservableObject {
     /// loads the page after a continuation (the history keeps its videos removable)
     private let next: (String, String) async throws -> Feed
     private weak var account: Account?
+    /// a public list loaded signed out (`loadPublic`): no token, the WEB client's pages
+    private var publicFirst: (() async throws -> Feed)?
 
     init(next: @escaping (String, String) async throws -> Feed = { try await Core.more($0, continuation: $1) }) {
         self.next = next
@@ -505,6 +516,7 @@ final class SignedInList: ObservableObject {
     func load(_ account: Account, force: Bool = false, _ first: @escaping (String) async throws -> Feed) async {
         self.account = account
         self.first = first
+        publicFirst = nil
         guard force || videos == nil else { return }
         error = nil
         do {
@@ -516,7 +528,29 @@ final class SignedInList: ObservableObject {
         }
     }
 
+    /// A public list, signed out (a channel's playlist): its pages come without a token.
+    func loadPublic(force: Bool = false, _ first: @escaping () async throws -> Feed) async {
+        publicFirst = first
+        guard force || videos == nil else { return }
+        error = nil
+        do {
+            let feed = try await first()
+            videos = feed.videos
+            continuation = feed.continuation
+        } catch {
+            if videos == nil { self.error = error.localizedDescription }
+        }
+    }
+
+    /// The page after a continuation, as the account or, for a public list, signed out.
+    private func page(after token: String) async throws -> Feed {
+        if publicFirst != nil { return try await Core.publicPlaylistMore(token) }
+        guard let account else { throw CoreError(message: "Not signed in") }
+        return try await next(try await account.token(), token)
+    }
+
     func reload() async {
+        if let publicFirst { return await loadPublic(force: true, publicFirst) }
         guard let account, let first else { return }
         await load(account, force: true, first)
     }
@@ -528,12 +562,12 @@ final class SignedInList: ObservableObject {
     }
 
     func more(after v: Video) {
-        guard let videos, let account, let continuation, !loadingMore,
+        guard let videos, account != nil || publicFirst != nil, let continuation, !loadingMore,
               let i = videos.firstIndex(of: v), i >= videos.count - 4 else { return }
         loadingMore = true
         Task {
             defer { loadingMore = false }
-            guard let feed = try? await next(try await account.token(), continuation) else { return }
+            guard let feed = try? await page(after: continuation) else { return }
             append(feed)
         }
     }
@@ -546,14 +580,14 @@ final class SignedInList: ObservableObject {
 
     /// Loads every page that's left; false when one didn't load.
     func loadAll() async -> Bool {
-        guard let account, videos != nil else { return false }
+        guard account != nil || publicFirst != nil, videos != nil else { return false }
         while loadingMore { try? await Task.sleep(for: .milliseconds(100)) }
         loadingMore = true
         defer { loadingMore = false }
         // a continuation that comes back again would never end
         var seen = Set<String>()
         while let token = continuation, seen.insert(token).inserted {
-            guard let feed = try? await next(try await account.token(), token) else { return false }
+            guard let feed = try? await page(after: token) else { return false }
             append(feed)
         }
         return true
