@@ -1,5 +1,17 @@
 import SwiftUI
 
+/// Settings > General > Layout (Android `generalItems`).
+enum LayoutPrefs {
+    /// "home", "shorts", "subscriptions" or "library" (You)
+    static let startPage = "startPage"
+    /// 0: as many as fit (the adaptive grid); else that many
+    static let gridColumns = "gridColumns"
+    static let showNavLabels = "showNavLabels"
+
+    static let startPages = [("home", "Home"), ("shorts", "Shorts"), ("subscriptions", "Subscriptions"), ("library", "You")]
+    static let columns = [(0, "Automatic"), (1, "1 column"), (2, "2 columns"), (3, "3 columns"), (4, "4 columns")]
+}
+
 enum Tab: CaseIterable {
     case home, shorts, subscriptions, you
 
@@ -21,13 +33,23 @@ enum Tab: CaseIterable {
         case .you: ("play.square.stack", "play.square.stack.fill")
         }
     }
+
+    /// The tab Stream Tube opens on (Settings > General > "Start page").
+    static var start: Tab {
+        switch UserDefaults.standard.string(forKey: LayoutPrefs.startPage) {
+        case "shorts": .shorts
+        case "subscriptions": .subscriptions
+        case "library": .you
+        default: .home
+        }
+    }
 }
 
 /// The app shell (Android `StreamTubeRoot`): the current tab, the mini player docked
 /// above the bottom navigation, and the watch page over everything.
 struct RootView: View {
     @EnvironmentObject private var model: PlayerModel
-    @State private var tab = Tab.home
+    @State private var tab = Tab.start
     @State private var searching = false
     @State private var fold = Fold()
     @State private var sideBar = SideBar()
@@ -149,6 +171,7 @@ extension RootView {
 struct BottomNav: View {
     @Binding var tab: Tab
     @AppStorage(FeedPrefs.hideShortsNavButton) private var hideShortsTab = false
+    @AppStorage(LayoutPrefs.showNavLabels) private var labels = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -158,11 +181,12 @@ struct BottomNav: View {
                     Button { tab = t } label: {
                         VStack(spacing: 2) {
                             Image(systemName: t == tab ? t.icon.1 : t.icon.0)
-                                .font(.system(size: 20))
-                                .frame(height: 24)
+                                .font(.system(size: labels ? 20 : 22))
+                                .frame(height: labels ? 24 : 26)
                                 .contentTransition(.symbolEffect(.replace))
-                            Text(t.title).font(.labelSmall)
+                            if labels { Text(t.title).font(.labelSmall) }
                         }
+                        .accessibilityLabel(t.title)
                         .foregroundStyle(Theme.text)
                         .frame(maxWidth: .infinity, minHeight: 56)
                     }

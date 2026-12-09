@@ -45,8 +45,7 @@ enum ContentLocale {
 }
 
 /// Settings (Android `SettingsScreen`): the account, then a category list, each on its
-/// own page. The prototype has General (content language), SponsorBlock, Downloads and
-/// History & privacy.
+/// own page.
 struct SettingsSheet: View {
     @EnvironmentObject private var account: Account
     @Environment(\.dismiss) private var dismiss
@@ -77,7 +76,7 @@ struct SettingsSheet: View {
                     }
                     .accessibilityIdentifier("settingsAccount")
                     Theme.divider.frame(height: 1).padding(.vertical, 4)
-                    CategoryRow(icon: "paintpalette", title: "General", summary: "Content language and region") { GeneralSettings() }
+                    CategoryRow(icon: "paintpalette", title: "General", summary: "Theme, colors, layout, language and region") { GeneralSettings() }
                     CategoryRow(icon: "eye", title: "Feed & content", summary: "Hide Shorts, live, watched videos, channels and keywords") { FeedSettings() }
                     CategoryRow(icon: "play.circle", title: "Player", summary: "Quality, speed, autoplay and background play") { PlayerSettings() }
                     CategoryRow(icon: "hand.draw", title: "Gestures", summary: "Double tap, hold for speed, swipe controls") { GestureSettings() }
@@ -87,7 +86,7 @@ struct SettingsSheet: View {
                     CategoryRow(icon: "hand.thumbsdown", title: "Return YouTube Dislike", summary: "Show dislike counts") { DislikeSettings() }
                     CategoryRow(icon: "textformat", title: "DeArrow", summary: "Better titles and thumbnails from the community") { DeArrowSettings() }
                     CategoryRow(icon: "arrow.down.circle", title: "Downloads", summary: "Quality, audio only and Wi-Fi only") { DownloadSettings() }
-                    CategoryRow(icon: "hand.raised", title: "History & privacy", summary: "Watch history") { PrivacySettings() }
+                    CategoryRow(icon: "hand.raised", title: "History & privacy", summary: "Watch and search history") { PrivacySettings() }
                     CategoryRow(icon: "square.and.arrow.up", title: "Import & export", summary: "Backups of your settings and subscriptions") { BackupSettings() }
                     CategoryRow(icon: "network", title: "Network", summary: "IPv4 only and proxy") { NetworkSettings() }
                     CategoryRow(icon: "info.circle", title: "About", summary: "Version, libraries and reset") { AboutSettings() }
@@ -199,27 +198,36 @@ struct PrefChoice<Value: Hashable>: View {
     }
 }
 
-/// `PrefItem.Action`: a tappable row.
+/// `PrefItem.Action`: a tappable row; `destructive` in the error colour, `confirm` asks first.
 struct PrefAction: View {
     let title: String
     var summary: String?
     var icon: String?
+    var destructive = false
+    var confirm: String?
     let action: () -> Void
+    @State private var confirming = false
 
     var body: some View {
-        Button(action: action) {
+        Button { if confirm != nil { confirming = true } else { action() } } label: {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 16)).foregroundStyle(Theme.text)
+                    Text(title).font(.system(size: 16)).foregroundStyle(destructive ? Theme.error : Theme.text)
                     if let summary { Text(summary).font(.bodySmall).foregroundStyle(Theme.text2).multilineTextAlignment(.leading) }
                 }
                 Spacer()
-                if let icon { Image(systemName: icon).font(.system(size: 16)).foregroundStyle(Theme.text2) }
+                if let icon { Image(systemName: icon).font(.system(size: 16)).foregroundStyle(destructive ? Theme.error : Theme.text2) }
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .alert(title, isPresented: $confirming) {
+            Button(destructive ? "Delete" : "OK", role: destructive ? .destructive : nil, action: action)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(confirm ?? "")
+        }
     }
 }
 
@@ -234,12 +242,34 @@ struct PrefNote: View {
 
 // MARK: pages
 
-/// General: the content language and region (Android's "Content language" group).
+/// General (Android `generalItems`): appearance, layout, and the content language and
+/// region. Left out: "Material You colors" (Android only: colours from the wallpaper).
 struct GeneralSettings: View {
+    @AppStorage(Appearance.themeKey) private var theme = "system"
+    @AppStorage(Appearance.pureBlackKey) private var pureBlack = false
+    @AppStorage(Appearance.accentKey) private var accent = Int(Appearance.defaultAccent)
+    @AppStorage(Appearance.roundedThumbnailsKey) private var rounded = true
+    @AppStorage(LayoutPrefs.startPage) private var startPage = "home"
+    @AppStorage(LayoutPrefs.gridColumns) private var columns = 0
+    @AppStorage(LayoutPrefs.showNavLabels) private var navLabels = true
     @AppStorage(ContentLocale.languageKey) private var language = ""
     @AppStorage(ContentLocale.regionKey) private var region = ""
 
     var body: some View {
+        PrefGroup(title: "Appearance")
+        PrefChoice(title: "Theme", options: Appearance.themes, value: $theme)
+        PrefToggle(title: "Pure black dark theme", on: "Uses true black backgrounds, which saves power on OLED screens",
+                   off: "Uses YouTube's dark gray", value: $pureBlack, enabled: theme != "light")
+        AccentPicker(selected: $accent)
+        PrefToggle(title: "Rounded thumbnails", on: "Thumbnails have rounded corners", off: "Thumbnails reach the screen edges", value: $rounded)
+            .onChange(of: theme) { Appearance.apply() }
+            .onChange(of: pureBlack) { Appearance.apply() }
+            .onChange(of: accent) { Appearance.apply() }
+        PrefGroup(title: "Layout")
+        PrefChoice(title: "Start page", options: LayoutPrefs.startPages, value: $startPage, description: "The tab Stream Tube opens on.")
+        PrefChoice(title: "Grid columns", options: LayoutPrefs.columns, value: $columns,
+                   description: "Automatic fits as many columns as the screen width allows.")
+        PrefToggle(title: "Navigation bar labels", on: "Labels are shown under the icons", off: "Only icons are shown", value: $navLabels)
         PrefGroup(title: "Content language")
         PrefChoice(title: "YouTube language", options: ContentLocale.languages, value: $language,
                    description: "Language of titles, dates and YouTube's text.")
@@ -247,6 +277,35 @@ struct GeneralSettings: View {
                    description: "Changes trending, Explore and search results.")
             .onChange(of: language) { ContentLocale.apply() }
             .onChange(of: region) { ContentLocale.apply() }
+    }
+}
+
+/// Android's `AccentPicker`: the accent colours as a row of circles, a check on the chosen one.
+private struct AccentPicker: View {
+    @Binding var selected: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Accent color").font(.system(size: 16)).foregroundStyle(Theme.text)
+            Text(Appearance.accents.first { Int($0.0) == selected }?.1 ?? "Custom").font(.bodySmall).foregroundStyle(Theme.text2)
+            HStack(spacing: 12) {
+                ForEach(Appearance.accents, id: \.0) { hex, name in
+                    let chosen = Int(hex) == selected
+                    Button { selected = Int(hex) } label: {
+                        Circle().fill(Color(hex: hex))
+                            .padding(4)
+                            .overlay(Circle().strokeBorder(chosen ? Theme.text : .clear, lineWidth: 2))
+                            .overlay { if chosen { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.onAccent(hex)) } }
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(name)
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+            }
+            .padding(.top, 10)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12)
     }
 }
 
@@ -359,14 +418,31 @@ private struct StatTile: View {
     }
 }
 
-/// History & privacy: the watch history switch.
+/// History & privacy (Android `privacyItems`). The watch history list is the account's on
+/// YouTube; what this device keeps is which videos were watched (for "Hide watched videos")
+/// and where they were left.
 struct PrivacySettings: View {
     @AppStorage(HistoryReporter.settingKey) private var saveHistory = true
+    @AppStorage(SearchHistory.settingKey) private var saveSearches = true
 
     var body: some View {
         PrefGroup(title: "Watch history")
         PrefToggle(title: "Save watch history", on: "Signed in, what you watch goes to your YouTube history",
                    off: "Watch history is paused", value: $saveHistory)
+        PrefAction(title: "Clear watch history", summary: "Removes every watched video and resume position kept on this device",
+                   icon: "trash", destructive: true,
+                   confirm: "The watched videos and resume positions on this device will be deleted. This can't be undone. Your YouTube account's watch history isn't changed: remove videos from it in You > History.") {
+            WatchedVideos.clear()
+            Toast.show("Watch history cleared")
+        }
+        PrefGroup(title: "Search history")
+        PrefToggle(title: "Save search history", on: "Searches are suggested again later", off: "Searches aren't saved", value: $saveSearches)
+        PrefAction(title: "Clear search history", icon: "trash", destructive: true, confirm: "All saved searches will be deleted.") {
+            SearchHistory.clear()
+            Toast.show("Search history cleared")
+        }
+        PrefNote(text: "Your watch and search history, settings and downloads stay on this device. Signed in, the account's history, subscriptions and playlists are YouTube's. Video pages are fetched straight from YouTube; SponsorBlock and DeArrow use hash prefixes so they don't learn what you watch.")
+            .padding(.vertical, 10)
     }
 }
 

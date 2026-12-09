@@ -1,29 +1,106 @@
 import SwiftUI
 
-/// The Android app's palette (`ui/theme/Theme.kt`), dark and light; the app follows the system setting.
+/// The Android app's palette (`ui/theme/Theme.kt`), dark and light, following Settings >
+/// General > Theme (the system's by default), "Pure black dark theme" and the accent colour.
+/// The colours read the settings each time they are resolved; `Appearance.apply()` makes
+/// the windows resolve them again after a change.
 enum Theme {
-    static let bg = dynamic(0x0f0f0f, 0xffffff)
+    static let bg = dynamic(0x0f0f0f, 0xffffff, black: 0x000000)
     static let text = dynamic(0xf1f1f1, 0x0f0f0f)
     /// onSurfaceVariant: secondary text
     static let text2 = dynamic(0xaaaaaa, 0x606060)
     /// secondary: links
     static let link = dynamic(0x3ea6ff, 0x065fd4)
     /// surfaceContainer (mini player)
-    static let container = dynamic(0x212121, 0xf2f2f2)
-    static let containerHigh = dynamic(0x282828, 0xebebeb)
+    static let container = dynamic(0x212121, 0xf2f2f2, black: 0x121212)
+    static let containerHigh = dynamic(0x282828, 0xebebeb, black: 0x1a1a1a)
     /// chips and pills: white 10% / black 5%
-    static let chip = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.05) })
+    static let chip = Color(UIColor { Appearance.isDark($0) ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.05) })
     static let chipSelected = dynamic(0xf1f1f1, 0x0f0f0f)
     static let chipSelectedText = dynamic(0x0f0f0f, 0xffffff)
-    static let divider = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.10) })
-    static let skeleton = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.08) : UIColor(white: 0, alpha: 0.07) })
-    /// primary: the accent (default `#FF0033`)
-    static let accent = Color(hex: 0xff0033)
+    static let divider = Color(UIColor { Appearance.isDark($0) ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.10) })
+    static let skeleton = Color(UIColor { Appearance.isDark($0) ? UIColor(white: 1, alpha: 0.08) : UIColor(white: 0, alpha: 0.07) })
+    /// primary: the accent (Settings > General > Accent color, default `#FF0033`)
+    static let accent = Color(UIColor { _ in UIColor(hex: Appearance.accent) })
     static let live = Color(hex: 0xcc0000)
-
-    private static func dynamic(_ dark: UInt32, _ light: UInt32) -> Color {
-        Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
+    /// error: destructive actions
+    static let error = dynamic(0xff6b6b, 0xcc0000)
+    /// the check on the chosen accent swatch: dark on a light colour, white on a dark one
+    static func onAccent(_ hex: UInt32) -> Color {
+        let c = UIColor(hex: hex)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        c.getRed(&r, green: &g, blue: &b, alpha: nil)
+        return 0.299 * r + 0.587 * g + 0.114 * b > 0.6 ? Color(hex: 0x000000) : Color(hex: 0xffffff)
     }
+
+    /// `black`: the dark colour under "Pure black dark theme" (Android's AMOLED scheme)
+    private static func dynamic(_ dark: UInt32, _ light: UInt32, black: UInt32? = nil) -> Color {
+        Color(UIColor { tc in
+            guard Appearance.isDark(tc) else { return UIColor(hex: light) }
+            if let black, Appearance.pureBlack { return UIColor(hex: black) }
+            return UIColor(hex: dark)
+        })
+    }
+}
+
+/// Settings > General > Appearance (Android `generalItems`): the theme, pure black and the
+/// accent. Material You colours are Android's only (they come from the wallpaper).
+enum Appearance {
+    /// "system", "light" or "dark"
+    static let themeKey = "theme"
+    static let pureBlackKey = "amoled"
+    /// the accent as 0xRRGGBB
+    static let accentKey = "accent"
+    static let roundedThumbnailsKey = "roundedThumbnails"
+
+    static let themes = [("system", "Follow system"), ("light", "Light"), ("dark", "Dark")]
+    /// Android's `ACCENTS`.
+    static let accents: [(UInt32, String)] = [
+        (0xff0033, "Red"), (0x3ea6ff, "Blue"), (0x2ba640, "Green"), (0xffa000, "Amber"),
+        (0xab47bc, "Purple"), (0x00bfa5, "Teal"), (0xf0307e, "Pink"),
+    ]
+    static let defaultAccent: UInt32 = 0xff0033
+
+    static var theme: String { UserDefaults.standard.string(forKey: themeKey) ?? "system" }
+    static var pureBlack: Bool { UserDefaults.standard.bool(forKey: pureBlackKey) }
+    static var accent: UInt32 {
+        (UserDefaults.standard.object(forKey: accentKey) as? Int).map { UInt32(truncatingIfNeeded: $0) & 0xffffff } ?? defaultAccent
+    }
+
+    /// Dark under these traits: the chosen theme, else the system's.
+    static func isDark(_ traits: UITraitCollection) -> Bool {
+        switch theme {
+        case "dark": true
+        case "light": false
+        default: traits.userInterfaceStyle == .dark
+        }
+    }
+
+    private static var stamp = 0
+
+    /// Puts the windows in the chosen theme and has them draw their colours again (after a
+    /// change of pure black or the accent too). At launch and on every change.
+    @MainActor static func apply() {
+        let style: UIUserInterfaceStyle = switch theme {
+        case "dark": .dark
+        case "light": .light
+        default: .unspecified
+        }
+        stamp += 1
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for w in scene.windows {
+                w.overrideUserInterfaceStyle = style
+                w.traitOverrides[AppearanceTrait.self] = stamp
+            }
+        }
+    }
+}
+
+/// A trait that changes with the appearance settings, so the dynamic colours above are
+/// resolved again (`affectsColorAppearance`).
+struct AppearanceTrait: UITraitDefinition {
+    static let defaultValue = 0
+    static let affectsColorAppearance = true
 }
 
 extension UIColor {
