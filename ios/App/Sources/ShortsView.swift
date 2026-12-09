@@ -101,7 +101,9 @@ struct ShortsView: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, v in
                     ShortPage(
                         video: v, active: isActive(v), near: isNear(i), rating: ratings[v.id],
-                        onRate: { rate(v.id, $0) }, onComments: { comments = $0 }
+                        hasNext: i < items.count - 1,
+                        onRate: { rate(v.id, $0) }, onComments: { comments = $0 },
+                        onEnded: { playNext(after: i) }
                     )
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(v.id)
@@ -115,6 +117,12 @@ struct ShortsView: View {
         // a scroll view draws under the status bar; the pages stay below it
         .clipped()
         .onChange(of: current) { loadMoreIfNeeded() }
+    }
+
+    /// Settings > Shorts > Play next automatically: on to the next Short when one ends.
+    private func playNext(after i: Int) {
+        guard i + 1 < items.count else { return }
+        withAnimation { current = items[i + 1].id }
     }
 
     /// Plays only on screen: not with the watch page over it or the app in the background.
@@ -155,17 +163,27 @@ struct ShortsView: View {
 }
 
 /// One Short: its picture, the cover until it plays, the channel and title over the
-/// bottom, the action rail on the right (Like, Dislike, Comments, Share). Tap to pause or play.
+/// bottom, the action rail on the right (Like, Dislike, Comments, Share). Tap to pause or
+/// play; hold to play faster (Settings > Gestures).
 private struct ShortPage: View {
     let video: Video
     let active: Bool
     let near: Bool
     let rating: Rating?
+    /// a Short after this one to go on to
+    let hasNext: Bool
     let onRate: (Rating) -> Void
     let onComments: (CommentsTarget) -> Void
+    /// it ended with "Play next automatically" on
+    let onEnded: () -> Void
     @StateObject private var short = ShortPlayer()
     @EnvironmentObject private var account: Account
     @State private var tapIcon: String?
+    @State private var holding = false
+    @AppStorage(ShortsPrefs.autoAdvance) private var autoAdvance = false
+    @AppStorage(FeedPrefs.hideComments) private var hideComments = false
+    @AppStorage(GesturePrefs.holdForSpeed) private var holdForSpeed = true
+    @AppStorage(GesturePrefs.holdSpeed) private var holdSpeed = GesturePrefs.defaultHoldSpeed
 
     var body: some View {
         ZStack {
@@ -190,6 +208,18 @@ private struct ShortPage: View {
                     .background(.black.opacity(0.4), in: Circle())
                     .transition(.scale.combined(with: .opacity))
             }
+            if holding {
+                HStack(spacing: 6) {
+                    Text(PlayerSettingsSheet.speed(Float(holdSpeed))).font(.system(size: 14, weight: .semibold))
+                    Image(systemName: "forward.fill").font(.system(size: 14))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 6)
+                .background(.black.opacity(0.65), in: Capsule())
+                .frame(maxHeight: .infinity, alignment: .top).padding(.top, 52)
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                .allowsHitTesting(false)
+            }
             LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom)
                 .frame(height: 260)
                 .frame(maxHeight: .infinity, alignment: .bottom)
@@ -198,10 +228,26 @@ private struct ShortPage: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { toggle() }
+        // Android's long press: faster while the finger stays down; moving lets the pager scroll
+        .onLongPressGesture(minimumDuration: 0.5, maximumDistance: 12) {
+            guard active, short.started, holdForSpeed else { return }
+            withAnimation(.easeOut(duration: 0.15)) { holding = true }
+            short.hold(holdSpeed)
+        } onPressingChanged: { pressing in
+            guard !pressing, holding else { return }
+            withAnimation(.easeOut(duration: 0.15)) { holding = false }
+            short.hold(nil)
+        }
         .onAppear { short.attach(account) }
+        .onChange(of: autoAdvance && hasNext, initial: true) { _, on in short.advances = on }
+        .onReceive(short.ended) { onEnded() }
         .onChange(of: near, initial: true) { _, near in if near { short.prepare(video.id) } }
         .onChange(of: active, initial: true) { _, active in
             if active { short.play(video.id) } else { short.leave() }
+            if !active && holding {
+                holding = false
+                short.hold(nil)
+            }
         }
         .task(id: tapIcon) {
             guard tapIcon != nil else { return }
@@ -243,8 +289,11 @@ private struct ShortPage: View {
             Button { onRate(disliked ? .removelike : .dislike) } label: {
                 RailButton(icon: "hand.thumbsdown.fill", label: "Dislike", active: disliked)
             }
-            Button { onComments(CommentsTarget(id: video.id, token: short.commentsToken, count: short.commentCount)) } label: {
-                RailButton(icon: "text.bubble.fill", label: short.commentCount.isEmpty ? "Comments" : short.commentCount)
+            // Settings > Feed & content > Hide comments, as on Android
+            if !hideComments {
+                Button { onComments(CommentsTarget(id: video.id, token: short.commentsToken, count: short.commentCount)) } label: {
+                    RailButton(icon: "text.bubble.fill", label: short.commentCount.isEmpty ? "Comments" : short.commentCount)
+                }
             }
             ShareLink(item: URL(string: "https://youtube.com/shorts/\(video.id)")!) {
                 RailButton(icon: "arrowshape.turn.up.right.fill", label: "Share")
@@ -267,8 +316,9 @@ private struct ShortPage: View {
     }
 }
 
-/// A Short's own player: the HLS stream from `Core.playback`, looped, in its original
-/// audio track, reported to the watch history like the main player.
+/// A Short's own player: the HLS stream from `Core.playback`, looped (or, with "Play next
+/// automatically", telling `ended` instead), in its original audio track, reported to the
+/// watch history like the main player.
 @MainActor
 final class ShortPlayer: ObservableObject {
     let player = AVPlayer()
@@ -283,6 +333,9 @@ final class ShortPlayer: ObservableObject {
     @Published private(set) var started = false
     @Published private(set) var playing = false
     @Published private(set) var error: String?
+    /// at the end: go on to the next Short (`ended`) rather than loop
+    var advances = false
+    let ended = PassthroughSubject<Void, Never>()
 
     private var loaded: String?
     private var wantsPlay = false
@@ -317,11 +370,15 @@ final class ShortPlayer: ObservableObject {
                 self.history?.tick(time.seconds, playing: self.player.timeControlStatus == .playing)
             }
         }
-        // loop: back to the start at the end
+        // loop: back to the start at the end; or on to the next Short
         NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] note in
                 guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
+                if self.advances && self.wantsPlay {
+                    self.ended.send()
+                    return
+                }
                 self.player.seek(to: .zero)
                 self.history?.seeked(to: 0)
                 if self.wantsPlay { self.player.play() }
@@ -393,6 +450,16 @@ final class ShortPlayer: ObservableObject {
     func pause() {
         wantsPlay = false
         player.pause()
+    }
+
+    /// Hold for speed: `speed` while held (playing, as on Android), back to 1x on `nil`.
+    func hold(_ speed: Double?) {
+        if let speed {
+            wantsPlay = true
+            player.rate = Float(speed)
+        } else if wantsPlay {
+            player.rate = 1
+        }
     }
 }
 
