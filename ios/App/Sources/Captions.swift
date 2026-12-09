@@ -30,11 +30,15 @@ struct CueTimeline {
 }
 
 extension CaptionTrack {
-    /// The track the captions button turns on: the content language's, else the device
-    /// language's, else the first; an uploaded track before an auto-generated one.
+    /// The track captions turn on in: Settings > Captions > Preferred language's, else
+    /// ("Same as the app") the content language's, else the device language's, else the
+    /// first. In a language an uploaded track comes before an auto-generated one, so
+    /// auto-generated captions are used only when no others exist (Android prefers the
+    /// subtitle role the same way).
     static func preferred(in tracks: [CaptionTrack]) -> CaptionTrack? {
         let primary = { (code: String) in code.split(separator: "-").first.map { $0.lowercased() } ?? "" }
-        let languages = [ContentLocale.resolved.hl, Locale.current.language.languageCode?.identifier ?? "en"].map(primary)
+        let app = [ContentLocale.resolved.hl, Locale.current.language.languageCode?.identifier ?? "en"]
+        let languages = ([CaptionPrefs.preferredLanguage].compactMap { $0 } + app).map(primary)
         for lang in languages {
             let matching = tracks.filter { primary($0.lang) == lang }
             if let t = matching.first(where: { !$0.auto }) ?? matching.first { return t }
@@ -103,23 +107,50 @@ struct AudioChoice: Identifiable, Equatable {
     }
 }
 
-/// The captions over the video (YouTube's style): white text on a see-through black box
-/// per line, centred at the bottom, above the controls while they show.
+/// The captions over the video (YouTube's style): white text centred at the bottom, above
+/// the controls while they show, in the size and background set in Settings > Captions.
 struct CaptionOverlay: View {
     let text: String
     let fullscreen: Bool
+    @AppStorage(CaptionPrefs.scale) private var scale = 1.0
+    @AppStorage(CaptionPrefs.background) private var background = true
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(text.split(separator: "\n").enumerated()), id: \.offset) { _, line in
-                Text(String(line))
-                    .font(.system(size: fullscreen ? 20 : 14, weight: .medium))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, fullscreen ? 8 : 6).padding(.vertical, fullscreen ? 3 : 2)
-                    .background(.black.opacity(0.75))
+                CaptionLine(text: String(line), size: (fullscreen ? 20 : 14) * scale, background: background)
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// One caption line (Android `CaptionStyleCompat`): white medium text on a see-through
+/// black box, or with a black outline and no box.
+struct CaptionLine: View {
+    let text: String
+    /// points
+    let size: Double
+    let background: Bool
+
+    var body: some View {
+        let label = Text(text)
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+        if background {
+            label
+                .padding(.horizontal, size * 0.4).padding(.vertical, size * 0.15)
+                .background(.black.opacity(0.75))
+        } else {
+            // an outline: the text's shape in black, a hair out on every side
+            let w = max(1, size / 14)
+            label
+                .shadow(color: .black, radius: 0, x: w, y: 0)
+                .shadow(color: .black, radius: 0, x: -w, y: 0)
+                .shadow(color: .black, radius: 0, x: 0, y: w)
+                .shadow(color: .black, radius: 0, x: 0, y: -w)
+                .padding(.horizontal, size * 0.4).padding(.vertical, size * 0.15)
+        }
     }
 }
