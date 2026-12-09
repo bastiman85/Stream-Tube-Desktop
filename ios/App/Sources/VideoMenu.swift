@@ -110,6 +110,8 @@ struct SaveToPlaylistSheet: View {
     @State private var known = true
     @State private var busy: Set<String> = []
     @State private var naming = false
+    /// creating playlists needs a call YouTube allows the TV sign-in (it doesn't yet)
+    private static let canCreate = false
     @State private var name = ""
 
     struct Row: Identifiable, Hashable {
@@ -131,18 +133,22 @@ struct SaveToPlaylistSheet: View {
                                 .buttonStyle(.plain)
                                 .disabled(busy.contains(row.id))
                         }
-                        Button { name = ""; naming = true } label: {
-                            HStack(spacing: 20) {
-                                Image(systemName: "plus").font(.system(size: 20)).frame(width: 24)
-                                Text("New playlist").font(.system(size: 16))
-                                Spacer()
+                        // "New playlist" is hidden: YouTube answers the TV sign-in's
+                        // playlist/create with HTTP 400 "Precondition check failed"
+                        if Self.canCreate {
+                            Button { name = ""; naming = true } label: {
+                                HStack(spacing: 20) {
+                                    Image(systemName: "plus").font(.system(size: 20)).frame(width: 24)
+                                    Text("New playlist").font(.system(size: 16))
+                                    Spacer()
+                                }
+                                .foregroundStyle(Theme.text)
+                                .padding(.horizontal, 20).padding(.vertical, 13)
+                                .contentShape(Rectangle())
                             }
-                            .foregroundStyle(Theme.text)
-                            .padding(.horizontal, 20).padding(.vertical, 13)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("newPlaylist")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("newPlaylist")
                         if !known {
                             Text("YouTube didn't say which playlists already have this video.")
                                 .font(.bodySmall).foregroundStyle(Theme.text2)
