@@ -60,6 +60,15 @@ char *st_history_continue(const char *access_token, const char *token);
 char *st_history_remove(const char *access_token, const char *video_id);
 // Removes videos (video_ids: JSON array of ids) from one of the account's playlists, "WL" too.
 char *st_playlist_remove(const char *access_token, const char *playlist_id, const char *video_ids);
+// Adds a video to one of the account's playlists, "WL" too.
+char *st_playlist_add(const char *access_token, const char *playlist_id, const char *video_id);
+// "Save video to...": the account's playlists with whether each holds the video,
+// [{"id", "title", "contains"}] (empty when YouTube sends the TV client none).
+char *st_save_options(const char *access_token, const char *video_id);
+// Watch later as a toggle: {"ok": true} when saved, false when taken out.
+char *st_watch_later(const char *access_token, const char *video_id);
+// A new private playlist with the video in it: {"ok": "<playlist id>"}.
+char *st_playlist_create(const char *access_token, const char *title, const char *video_id);
 
 // Watch history reporting: start gives a tracker (JSON) to pass to each report;
 // report is {"cmt", "st", "playing", "rt", "last"}.

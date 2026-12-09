@@ -318,6 +318,96 @@ fn edit_succeeded(r: &Value) -> Result<()> {
     }
 }
 
+/// Adds a video to one of the account's playlists (Watch later is "WL"); taking it out
+/// is `remove_from_playlist`.
+pub fn add_to_playlist(access_token: &str, playlist_id: &str, video_id: &str) -> Result<()> {
+    let r = tv_call(access_token, "browse/edit_playlist", json!({ "playlistId": playlist_id, "actions": [add_action(video_id)] }))?;
+    edit_succeeded(&r)
+}
+
+fn add_action(video_id: &str) -> Value {
+    json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": video_id })
+}
+
+/// One of the account's playlists in "Save video to...", and whether it holds the video.
+#[derive(Serialize, Debug, Clone, Default, PartialEq)]
+pub struct SaveOption {
+    pub id: String,
+    pub title: String,
+    pub contains: bool,
+}
+
+/// The account's playlists a video can be saved to, each with whether it already holds
+/// the video, in one request (youtube.com's "Save to playlist" dialog; the desktop app's
+/// `playlists_containing`). Empty when YouTube sends the TV client no such list.
+pub fn save_options(access_token: &str, video_id: &str) -> Result<Vec<SaveOption>> {
+    Ok(parse_save_options(&tv_call(access_token, "playlist/get_add_to_playlist", json!({ "videoIds": [video_id] }))?))
+}
+
+fn parse_save_options(r: &Value) -> Vec<SaveOption> {
+    let mut found = Vec::new();
+    find_all(r, "playlistAddToOptionRenderer", &mut found);
+    let mut out: Vec<SaveOption> = Vec::new();
+    for o in found {
+        let Some(id) = o.get("playlistId").and_then(Value::as_str) else { continue };
+        if out.iter().any(|x| x.id == id) {
+            continue;
+        }
+        out.push(SaveOption {
+            id: id.to_string(),
+            title: text(o.get("title")),
+            contains: o.get("containsSelectedVideos").and_then(Value::as_str) == Some("ALL"),
+        });
+    }
+    out
+}
+
+/// Whether one of the account's playlists holds a video, page by page (the desktop app's
+/// `account_playlist_contains`), for when `save_options` comes back without it.
+fn playlist_contains(access_token: &str, playlist_id: &str, video_id: &str) -> Result<bool> {
+    let mut page = feed(&tv_call(access_token, "browse", json!({ "browseId": format!("VL{playlist_id}") }))?);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        if page.videos.iter().any(|v| v.id == video_id) {
+            return Ok(true);
+        }
+        let Some(token) = page.continuation.filter(|t| seen.insert(t.clone())) else { return Ok(false) };
+        page = feed(&tv_call(access_token, "browse", json!({ "continuation": token }))?);
+    }
+    Ok(false)
+}
+
+/// Android's "Save to Watch later": saves the video there, or takes it out when it is
+/// there already. True when it was saved.
+pub fn toggle_watch_later(access_token: &str, video_id: &str) -> Result<bool> {
+    let known = save_options(access_token, video_id).ok().and_then(|o| o.into_iter().find(|o| o.id == "WL")).map(|o| o.contains);
+    let saved = match known {
+        Some(c) => c,
+        None => playlist_contains(access_token, "WL", video_id)?,
+    };
+    if saved {
+        remove_from_playlist(access_token, "WL", &[video_id.to_string()])?;
+    } else {
+        add_to_playlist(access_token, "WL", video_id)?;
+    }
+    Ok(!saved)
+}
+
+/// A new private playlist with the video in it: its id.
+pub fn create_playlist(access_token: &str, title: &str, video_id: &str) -> Result<String> {
+    let r = tv_call(access_token, "playlist/create", json!({ "title": title, "privacyStatus": "PRIVATE", "videoIds": [video_id] }))?;
+    created_id(&r)
+}
+
+fn created_id(r: &Value) -> Result<String> {
+    r.get("playlistId")
+        .or_else(|| find(r, "playlistId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("YouTube didn't make the playlist"))
+}
+
 /// The next page of a signed-in feed or playlist.
 pub fn browse_continue(access_token: &str, token: &str) -> Result<Feed> {
     Ok(with_avatars(feed(&tv_call(access_token, "browse", json!({ "continuation": token }))?)))
@@ -710,5 +800,29 @@ mod tests {
         assert_eq!(from_tile(&tile(json!([length, watched]))).unwrap().progress, 100);
         // the length badge is still read
         assert_eq!(from_tile(&tile(json!([length, resume(json!(37))]))).unwrap().length, "9:59");
+    }
+
+    #[test]
+    fn reads_the_save_dialog_and_a_new_playlist() {
+        let opt = |id: &str, title: &str, c: &str| json!({ "playlistAddToOptionRenderer": {
+            "playlistId": id, "title": { "simpleText": title }, "containsSelectedVideos": c, "privacy": "PRIVATE" } });
+        let r = json!({ "contents": [{ "addToPlaylistRenderer": { "playlists": [
+            opt("WL", "Watch later", "ALL"), opt("PL1", "Mine", "NONE"), opt("WL", "dup", "NONE")
+        ] } }] });
+        assert_eq!(
+            parse_save_options(&r),
+            vec![
+                SaveOption { id: "WL".into(), title: "Watch later".into(), contains: true },
+                SaveOption { id: "PL1".into(), title: "Mine".into(), contains: false },
+            ]
+        );
+        assert!(parse_save_options(&json!({})).is_empty());
+        assert_eq!(serde_json::to_value(&parse_save_options(&r)[1]).unwrap(), json!({ "id": "PL1", "title": "Mine", "contains": false }));
+
+        assert_eq!(add_action("v1"), json!({ "action": "ACTION_ADD_VIDEO", "addedVideoId": "v1" }));
+
+        assert_eq!(created_id(&json!({ "playlistId": "PLnew" })).unwrap(), "PLnew");
+        assert_eq!(created_id(&json!({ "actions": [{ "openPlaylist": { "playlistId": "PLx" } }] })).unwrap(), "PLx");
+        assert!(created_id(&json!({})).is_err());
     }
 }

@@ -209,6 +209,13 @@ struct Playlist: Decodable, Identifiable, Hashable {
     let count: String
 }
 
+/// A playlist in "Save video to..." (ios/core `account::SaveOption`): whether it holds the video.
+struct SaveOption: Decodable, Hashable {
+    let id: String
+    let title: String
+    let contains: Bool
+}
+
 /// A playlist's videos (ios/core `account::PlaylistPage`).
 struct PlaylistPage: Decodable {
     let title: String
@@ -451,6 +458,36 @@ enum Core {
         let json = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
         try await Task.detached(priority: .userInitiated) {
             try checkEmpty(token.withCString { t in playlist.withCString { p in json.withCString { st_playlist_remove(t, p, $0) } } })
+        }.value
+    }
+
+    /// Adds a video to one of the account's playlists ("WL" for Watch later);
+    /// `removeFromPlaylist` takes it out.
+    static func addToPlaylist(_ token: String, playlist: String, id: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try checkEmpty(token.withCString { t in playlist.withCString { p in id.withCString { st_playlist_add(t, p, $0) } } })
+        }.value
+    }
+
+    /// The account's playlists for "Save video to...", each with whether it holds the
+    /// video; empty when YouTube sends none.
+    static func saveOptions(_ token: String, id: String) async throws -> [SaveOption] {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(token.withCString { t in id.withCString { st_save_options(t, $0) } })
+        }.value
+    }
+
+    /// Saves a video to Watch later, or takes it out when it is there: true when saved.
+    static func toggleWatchLater(_ token: String, id: String) async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(token.withCString { t in id.withCString { st_watch_later(t, $0) } })
+        }.value
+    }
+
+    /// A new private playlist with the video in it: its id.
+    static func createPlaylist(_ token: String, title: String, id: String) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(token.withCString { t in title.withCString { n in id.withCString { st_playlist_create(t, n, $0) } } })
         }.value
     }
 
