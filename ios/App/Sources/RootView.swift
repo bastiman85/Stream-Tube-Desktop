@@ -62,6 +62,9 @@ struct RootView: View {
 
             if model.expanded {
                 WatchView()
+                    // under fullscreen, a tap that misses the player (the home indicator's
+                    // strip) must not open a related video on the page below
+                    .allowsHitTesting(!model.fullscreen)
                     .transition(.move(edge: .bottom))
                     .zIndex(1)
             }

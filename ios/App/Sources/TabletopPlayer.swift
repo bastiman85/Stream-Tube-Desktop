@@ -20,6 +20,17 @@ struct TabletopPlayer: View {
     private static let belowFold: CGFloat = 42
 
     var body: some View {
+        ZStack {
+            // catches every tap on the screen, also under the home indicator and the
+            // reflection (which takes none), so nothing reaches the page below
+            Color.black.ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.easeInOut(duration: 0.25)) { visible.toggle() }; interaction += 1 }
+            content
+        }
+    }
+
+    private var content: some View {
         GeometryReader { g in
             let foldY = max(fold.window.height / 2 - g.frame(in: .global).minY, 0)
             VStack(spacing: 0) {
@@ -29,7 +40,9 @@ struct TabletopPlayer: View {
                 // no gap: the reflection starts right under the video area (zoomed to fill,
                 // the picture meets it; fitted, the letterbox bar stays)
                 ZStack {
-                    reflection
+                    // the reflection reaches the bottom edge; the controls stay above the home
+                    // indicator, where a tap would otherwise land on the bottom row's tiles
+                    reflection.ignoresSafeArea(edges: .bottom)
                     panel
                         .padding(.horizontal, 14)
                         .padding(.top, Self.margin + Self.belowFold)
@@ -37,7 +50,6 @@ struct TabletopPlayer: View {
                         .opacity(visible ? 1 : 0)
                         .allowsHitTesting(visible)
                 }
-                .ignoresSafeArea(edges: .bottom)
             }
         }
         .background(Color.black.ignoresSafeArea())
