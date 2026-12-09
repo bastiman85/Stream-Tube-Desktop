@@ -167,7 +167,7 @@ struct WatchView: View {
         VStack(alignment: .leading, spacing: 0) {
             // title block: tap for the description
             VStack(alignment: .leading, spacing: 6) {
-                Text(w?.title ?? video.title)
+                DeArrowTitle(video: video, original: w?.title ?? video.title)
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(2)
@@ -382,7 +382,7 @@ struct MiniPlayer: View {
                     .overlay { if model.audioOnly { AudioOnlyArt(video: video) } }
                     .frame(width: 113.8, height: 64)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.watch?.title ?? video.title).font(.titleSmall).foregroundStyle(Theme.text).lineLimit(1)
+                    DeArrowTitle(video: video, original: model.watch?.title ?? video.title).font(.titleSmall).foregroundStyle(Theme.text).lineLimit(1)
                     Text(model.watch?.channel ?? video.channel).font(.bodySmall).foregroundStyle(Theme.text2).lineLimit(1)
                 }
                 .padding(.horizontal, 12)

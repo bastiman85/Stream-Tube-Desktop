@@ -604,12 +604,14 @@ private struct ShelfVideo: View {
     @AppStorage(FeedPrefs.hideViewCounts) private var hideViews = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Thumbnail(video: video, corner: 8).padding(.bottom, 4)
-            Text(video.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text).lineLimit(2)
-                .multilineTextAlignment(.leading)
-            Text([hideViews ? "" : video.views, video.published].filter { !$0.isEmpty }.joined(separator: " • "))
-                .font(.bodySmall).foregroundStyle(Theme.text2).lineLimit(1)
+        WithBranding(video: video) { b in
+            VStack(alignment: .leading, spacing: 2) {
+                Thumbnail(video: video, corner: 8, override: b.thumbnail).padding(.bottom, 4)
+                Text(b.title ?? video.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text).lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text([hideViews ? "" : video.views, video.published].filter { !$0.isEmpty }.joined(separator: " • "))
+                    .font(.bodySmall).foregroundStyle(Theme.text2).lineLimit(1)
+            }
         }
         .frame(width: 220, alignment: .leading)
         .contentShape(Rectangle())
