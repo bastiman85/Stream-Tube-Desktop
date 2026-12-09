@@ -13,6 +13,8 @@ struct TabletopPlayer: View {
     @State private var visible = true
     /// bumped by every touch: restarts the fade-out
     @State private var interaction = 0
+    /// Settings > Player > "Seek bar preview thumbnails"
+    @AppStorage(PlayerPrefs.seekbarThumbnails) private var thumbnails = true
 
     /// the video ends this far above the fold
     private static let margin: CGFloat = 28
@@ -64,6 +66,7 @@ struct TabletopPlayer: View {
         ZStack(alignment: .bottom) {
             Color.black
             PlayerSurface(model: model, fill: model.zoom)
+            if model.audioOnly, let video = model.video { AudioOnlyArt(video: video) }
             if let text = model.captionText {
                 CaptionOverlay(text: text, fullscreen: true)
                     .padding(.horizontal, 24)
@@ -151,7 +154,7 @@ struct TabletopPlayer: View {
 
     /// While scrubbing: the storyboard frame for that time over the bar, and the time.
     @ViewBuilder private var scrubPreview: some View {
-        if let scrub, let board = model.storyboard, let frame = board.frame(at: scrub, length: model.duration) {
+        if thumbnails, let scrub, let board = model.storyboard, let frame = board.frame(at: scrub, length: model.duration) {
             GeometryReader { g in
                 let w: CGFloat = 220
                 let h = w * CGFloat(board.height) / CGFloat(board.width)

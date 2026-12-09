@@ -35,9 +35,13 @@ final class PlayerModel: ObservableObject {
     @Published var loop = false
     /// "Zoom to fill": crop the picture to the screen instead of letterboxing it
     @Published var zoom = false
-    @Published var autoplay = UserDefaults.standard.object(forKey: "autoplayNext") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(autoplay, forKey: "autoplayNext") }
+    /// Settings > Player > "Autoplay next video", also switched on the player
+    @Published var autoplay = PlayerPrefs.autoplayEnabled {
+        didSet { if autoplay != PlayerPrefs.autoplayEnabled { UserDefaults.standard.set(autoplay, forKey: PlayerPrefs.autoplayNext) } }
     }
+    /// playing the audio rendition alone, the thumbnail where the picture was (Settings >
+    /// Player > "Audio only by default", and the settings sheet)
+    @Published private(set) var audioOnly = false
     /// the heights the stream comes in, highest first; 0 picks automatically
     @Published private(set) var qualities: [Int] = []
     @Published private(set) var quality = 0
@@ -77,7 +81,12 @@ final class PlayerModel: ObservableObject {
     /// Settings > Captions > "Captions on by default" every video does)
     private var captionsWanted = false
     private var audibleGroup: AVMediaSelectionGroup?
+    /// the video's HLS manifest (nil for a downloaded file), to switch audio only
+    private var hls: String?
     private var loading: Task<Void, Never>?
+    private var switching: Task<Void, Never>?
+    /// where the item just put in the player is to start, once it is ready
+    private var pendingStart: (item: AVPlayerItem, seconds: Double, play: Bool)?
     private var sleepTask: Task<Void, Never>?
     private var bag = Set<AnyCancellable>()
     private var nowPlaying: NowPlaying?
@@ -126,11 +135,31 @@ final class PlayerModel: ObservableObject {
                 self.history?.tick(position, playing: status == .playing)
             }
             .store(in: &bag)
-        // the duration is known once the item is ready
+        // the duration is known once the item is ready, and the audio track AVPlayer picked
+        // itself (without "Force original audio")
         player.publisher(for: \.currentItem?.status)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.nowPlaying?.update() }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.nowPlaying?.update()
+                self.startPending()
+                if let item = self.player.currentItem, let group = self.audibleGroup {
+                    let playing = item.currentMediaSelection.selectedMediaOption(in: group)
+                    if let choice = self.audioTracks.first(where: { $0.option == playing }), choice != self.audioTrack { self.audioTrack = choice }
+                }
+            }
             .store(in: &bag)
+        // the autoplay switch follows Settings > Player
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.autoplay != PlayerPrefs.autoplayEnabled else { return }
+                self.autoplay = PlayerPrefs.autoplayEnabled
+            }
+            .store(in: &bag)
+        // starts the downloads' network monitor now, so the first video knows whether the
+        // network is metered (the default quality on Wi-Fi or on mobile data)
+        _ = DownloadStore.shared
         nowPlaying = NowPlaying(model: self)
         #if DEBUG
         // silent test runs: `simctl spawn <device> defaults write <bundle id> STMuted -bool true`
@@ -159,7 +188,11 @@ final class PlayerModel: ObservableObject {
         withAnimation(.spring(duration: 0.3)) { expanded = true }
         // the same video again: keep playing it, unless its file is asked for
         guard v.id != video?.id || localFile != nil else { return }
+        savePosition()
         history?.finish(at: player.currentItem == nil ? nil : player.currentTime().seconds)
+        // Android: the loop switch carries on from video to video; a new session starts
+        // with "Loop videos by default"
+        if video == nil { loop = PlayerPrefs.loopByDefault }
         if remember, let current = video, current.id != v.id { back.append(current) }
         video = v
         watch = nil
@@ -181,6 +214,9 @@ final class PlayerModel: ObservableObject {
         audioTracks = []
         audioTrack = nil
         audibleGroup = nil
+        hls = nil
+        audioOnly = false
+        switching?.cancel()
         segments = []
         skipPrompt = nil
         lastSkip = nil
@@ -188,25 +224,26 @@ final class PlayerModel: ObservableObject {
         player.replaceCurrentItem(with: nil)
         loading?.cancel()
         Task { await loadSegments(v.id) }
+        // Android `applySpeed`: the default speed, or the channel's own
+        applySpeed(PlayerPrefs.startSpeed(channel: v.channel_id))
         loading = Task {
             async let details = Core.watch(v.id)
             if let localFile {
                 let item = AVPlayerItem(url: localFile)
-                player.replaceCurrentItem(with: item)
-                player.play()
+                start(item, from: ResumePositions.start(v.id, length: Double(v.seconds ?? 0)))
             } else {
                 do {
                     let p = try await Core.playback(v.id)
-                    guard !Task.isCancelled, video?.id == v.id, let url = URL(string: p.hls_url) else { return }
-                    let asset = AVURLAsset(url: url)
-                    let item = AVPlayerItem(asset: asset)
-                    // the audio track is chosen before playing, so a dub never starts
-                    await loadAudio(asset, item: item, hls: p.hls_url)
                     guard !Task.isCancelled, video?.id == v.id else { return }
+                    hls = p.hls_url
+                    audioOnly = PlayerPrefs.audioOnlyByDefault && !p.is_live
+                    // the audio track is chosen before playing, so a dub never starts
+                    guard let item = await makeItem(p.hls_url), !Task.isCancelled, video?.id == v.id else { return }
                     captions = p.captions
                     storyboard = p.storyboard
-                    player.replaceCurrentItem(with: item)
-                    player.play()
+                    // Settings > Player: the default quality for the network, or the last one picked
+                    applyQuality(PlayerPrefs.startQuality(metered: !DownloadStore.shared.unmetered), to: item)
+                    start(item, from: p.is_live ? nil : ResumePositions.start(v.id, length: Double(p.seconds)))
                     if captionsWanted || CaptionPrefs.onByDefault, let c = CaptionTrack.preferred(in: captions) { setCaption(c) }
                     Task { await loadOptions(item) }
                 } catch {
@@ -219,6 +256,8 @@ final class PlayerModel: ObservableObject {
             if let w = try? await details, !Task.isCancelled, video?.id == v.id {
                 watch = w
                 nowPlaying?.update()
+                // opened from a link, the channel is known only now: its own speed
+                if v.channel_id.isEmpty, !w.channel_id.isEmpty { applySpeed(PlayerPrefs.startSpeed(channel: w.channel_id)) }
             }
         }
     }
@@ -278,6 +317,8 @@ final class PlayerModel: ObservableObject {
 
     private func didEnd() {
         nowPlaying?.update()
+        // watched to the end: the next time starts from the beginning
+        if let v = video { ResumePositions.save(v.id, at: nil) }
         if loop {
             seek(to: 0)
             player.play()
@@ -348,17 +389,156 @@ final class PlayerModel: ObservableObject {
         seek(to: s.from)
     }
 
-    /// Playback speed; `defaultRate` keeps it after a pause.
+    /// The speed picked in the player, kept for the channel with Settings > Player >
+    /// "Remember speed per channel".
     func setSpeed(_ s: Float) {
+        applySpeed(s)
+        PlayerPrefs.picked(speed: s, channel: channelId)
+    }
+
+    /// Playback speed; `defaultRate` keeps it after a pause.
+    private func applySpeed(_ s: Float) {
         speed = s
         player.defaultRate = s
         if player.rate > 0 { player.rate = s }
     }
 
-    /// Hold for 2x (Android's long press): a speed for while the finger stays down.
-    func holdSpeed(_ on: Bool) {
-        guard isPlaying || !on else { return }
-        player.rate = on ? 2 : speed
+    /// the channel playing, for its speed
+    private var channelId: String {
+        if let id = watch?.channel_id, !id.isEmpty { return id }
+        return video?.channel_id ?? ""
+    }
+
+    /// Hold for speed (Android's long press, Settings > Gestures): `rate` while the finger
+    /// stays down, nil when it lifts.
+    func holdSpeed(_ rate: Float?) {
+        guard isPlaying || rate == nil else { return }
+        player.rate = rate ?? speed
+    }
+
+    /// Puts an item in the player and plays it, from `seconds` when given (where the video
+    /// was left, or where audio only was switched). The seek waits for the item to be
+    /// ready (`startPending`, from the status observer): one before that is not allowed.
+    private func start(_ item: AVPlayerItem, from seconds: Double?, play: Bool = true) {
+        player.replaceCurrentItem(with: item)
+        pendingStart = seconds.map { (item, $0, play) }
+        if seconds == nil {
+            if play { player.play() }
+        } else {
+            startPending()
+        }
+    }
+
+    /// The start position waiting for its item to be ready, sought to once it is.
+    private func startPending() {
+        guard let p = pendingStart, p.item === player.currentItem else { return }
+        switch p.item.status {
+        case .readyToPlay:
+            pendingStart = nil
+            log("start at \(Int(p.seconds)) s")
+            player.seek(to: CMTime(seconds: p.seconds, preferredTimescale: 600)) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.player.currentItem === p.item else { return }
+                    self.history?.seeked(to: p.seconds)
+                    self.nowPlaying?.update()
+                    if p.play { self.player.play() }
+                }
+            }
+        case .failed:
+            pendingStart = nil
+        default:
+            break
+        }
+    }
+
+    /// The player item for the manifest: the whole stream, or with audio only its audio
+    /// rendition alone (then no picture is fetched at all); the original audio track is
+    /// selected before it plays (`loadAudio`).
+    private func makeItem(_ hls: String) async -> AVPlayerItem? {
+        audibleGroup = nil
+        audioTracks = []
+        audioTrack = nil
+        qualities = []
+        if audioOnly {
+            if let url = await Self.audioRendition(hls) {
+                log("audio only: \(url.absoluteString.prefix(120))")
+                return AVPlayerItem(url: url)
+            }
+            // no separate audio in the manifest: with picture after all
+            audioOnly = false
+        }
+        guard let url = URL(string: hls) else { return nil }
+        let asset = AVURLAsset(url: url)
+        let item = AVPlayerItem(asset: asset)
+        await loadAudio(asset, item: item, hls: hls)
+        return item
+    }
+
+    /// Whether this video can switch to audio only and back (not live, not a download).
+    var canAudioOnly: Bool { hls != nil && !(video?.is_live ?? true) }
+
+    /// Audio only on or off (the settings sheet), going on from the same spot.
+    func setAudioOnly(_ on: Bool) {
+        guard on != audioOnly, canAudioOnly, let v = video, let hls else { return }
+        let at = player.currentTime().seconds
+        let playing = player.rate > 0 || player.timeControlStatus != .paused
+        audioOnly = on
+        buffering = true
+        switching?.cancel()
+        switching = Task {
+            guard let item = await makeItem(hls), !Task.isCancelled, video?.id == v.id else { return }
+            if !audioOnly { applyQuality(quality, to: item) }
+            start(item, from: at.isFinite && at > 0 ? at : nil, play: playing)
+            Task { await loadOptions(item) }
+        }
+    }
+
+    /// The audio rendition to play alone: from the audio group of the best variant, the
+    /// original track (YouTube names it "… - original"; its content id ends in ".4") with
+    /// "Force original audio", else the device language's, the default or the first.
+    private static func audioRendition(_ hls: String) async -> URL? {
+        guard let master = URL(string: hls), let (data, _) = try? await URLSession.shared.data(from: master),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        var best: (bandwidth: Int, group: String)?
+        var renditions: [[String: String]] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                let a = attributes(line.dropFirst("#EXT-X-STREAM-INF:".count))
+                if let group = a["AUDIO"], let bw = Int(a["BANDWIDTH"] ?? ""), bw > best?.bandwidth ?? -1 { best = (bw, group) }
+            } else if line.hasPrefix("#EXT-X-MEDIA:") {
+                let a = attributes(line.dropFirst("#EXT-X-MEDIA:".count))
+                if a["TYPE"] == "AUDIO", a["URI"] != nil { renditions.append(a) }
+            }
+        }
+        let group = renditions.filter { $0["GROUP-ID"] == best?.group }
+        let pool = group.isEmpty ? renditions : group
+        let original = pool.first { ($0["NAME"] ?? "").lowercased().hasSuffix("original") || ($0["YT-EXT-AUDIO-CONTENT-ID"] ?? "").hasSuffix(".4") }
+        let device = Locale.preferredLanguages.first.map { Locale(identifier: $0).language.languageCode?.identifier ?? $0 } ?? ""
+        let local = pool.first { !device.isEmpty && ($0["LANGUAGE"] ?? "").lowercased().hasPrefix(device.lowercased()) }
+        let fallback = pool.first { $0["DEFAULT"] == "YES" } ?? pool.first
+        let pick = PlayerPrefs.forceOriginal ? original ?? fallback : local ?? fallback ?? original
+        guard let uri = pick?["URI"] else { return nil }
+        return URL(string: uri, relativeTo: master)?.absoluteURL
+    }
+
+    /// An HLS attribute list: `KEY=value,KEY="quoted, value"`.
+    private static func attributes(_ s: Substring) -> [String: String] {
+        var out: [String: String] = [:]
+        var key = "", value = "", inKey = true, quoted = false
+        for c in s {
+            if inKey {
+                if c == "=" { inKey = false } else if c != "," { key.append(c) }
+            } else if c == "\"" {
+                quoted.toggle()
+            } else if c == "," && !quoted {
+                out[key] = value
+                key = ""; value = ""; inKey = true
+            } else {
+                value.append(c)
+            }
+        }
+        if !key.isEmpty { out[key] = value }
+        return out
     }
 
     /// The stream's heights, once the item can say.
@@ -372,11 +552,17 @@ final class PlayerModel: ObservableObject {
 
     /// The audio tracks, with the original selected (`AudioChoice.selectOriginal`). The
     /// manifest's own subtitles are turned off: `CaptionOverlay` draws the captions.
+    /// Without Settings > Player > "Force original audio" AVPlayer picks the track itself
+    /// (YouTube's default: the dub in the device's language, where there is one).
     private func loadAudio(_ asset: AVURLAsset, item: AVPlayerItem, hls: String) async {
         guard let (group, choices) = await AudioChoice.selectOriginal(asset, item: item, hls: hls) else { return }
         audibleGroup = group
         audioTracks = choices
-        if let original = choices.first(where: \.original) {
+        if !PlayerPrefs.forceOriginal {
+            item.selectMediaOptionAutomatically(in: group)
+            let playing = item.currentMediaSelection.selectedMediaOption(in: group)
+            audioTrack = choices.first { $0.option == playing }
+        } else if let original = choices.first(where: \.original) {
             audioTrack = original
         } else {
             let playing = item.currentMediaSelection.selectedMediaOption(in: group)
@@ -398,9 +584,15 @@ final class PlayerModel: ObservableObject {
     /// The height playing now, for "Auto (720p)".
     var playingHeight: Int { Int(player.currentItem?.presentationSize.height ?? 0) }
 
-    /// Caps the stream at a height (0: automatic), as the HLS player allows.
+    /// The quality picked in the player, kept with Settings > Player > "Remember last quality".
     func setQuality(_ height: Int) {
         guard let item = player.currentItem else { return }
+        applyQuality(height, to: item)
+        PlayerPrefs.picked(quality: height)
+    }
+
+    /// Caps the stream at a height (0: automatic), as the HLS player allows.
+    private func applyQuality(_ height: Int, to item: AVPlayerItem) {
         quality = height
         if height == 0 {
             item.preferredMaximumResolution = .zero
@@ -530,9 +722,16 @@ final class PlayerModel: ObservableObject {
         case .inactive:
             if !detached { playingWhenLeaving = isPlaying }
         case .background:
+            savePosition()
             guard !pipActive else { return }
             detached = true
-            if playingWhenLeaving { player.play() }
+            // Settings > Player > "Background play" off: pauses when the app is left (Picture
+            // in Picture still plays, as on Android)
+            if !PlayerPrefs.backgroundPlayEnabled {
+                player.pause()
+            } else if playingWhenLeaving {
+                player.play()
+            }
         case .active:
             detached = false
         @unknown default:
@@ -546,12 +745,20 @@ final class PlayerModel: ObservableObject {
         #endif
     }
 
+    /// Keeps where the video is, for "Resume where you left off".
+    private func savePosition() {
+        guard let v = video, !v.is_live, player.currentItem != nil else { return }
+        ResumePositions.save(v.id, at: player.currentTime().seconds)
+    }
+
     func collapse() {
         withAnimation(.spring(duration: 0.3)) { expanded = false }
     }
 
     func close() {
+        savePosition()
         loading?.cancel()
+        switching?.cancel()
         history?.finish(at: player.currentItem == nil ? nil : player.currentTime().seconds)
         back = []
         if fullscreen { setFullscreen(false) }
@@ -595,6 +802,8 @@ struct PlayerSurface: UIViewRepresentable {
     @ObservedObject var model: PlayerModel
     /// "Zoom to fill"
     var fill = false
+    /// Settings > Player > "Picture-in-picture"
+    @AppStorage(PlayerPrefs.autoPip) private var autoPip = true
 
     final class LayerView: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
@@ -606,10 +815,14 @@ struct PlayerSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> LayerView {
         let v = LayerView()
         v.backgroundColor = .black
+        // the picture takes no touches: on iOS 26 this view (with its PiP controller) got
+        // every touch over the player, so the controls drawn above it never saw a tap
+        // (no buttons, no fullscreen, no seeking); the controls handle them all
+        v.isUserInteractionEnabled = false
         v.playerLayer.videoGravity = .resizeAspect
         v.playerLayer.player = model.detached ? nil : model.player
         if AVPictureInPictureController.isPictureInPictureSupported(), let pip = AVPictureInPictureController(playerLayer: v.playerLayer) {
-            pip.canStartPictureInPictureAutomaticallyFromInline = true
+            pip.canStartPictureInPictureAutomaticallyFromInline = autoPip && !model.audioOnly
             pip.delegate = context.coordinator
             context.coordinator.pip = pip
         }
@@ -621,5 +834,10 @@ struct PlayerSurface: UIViewRepresentable {
         if v.playerLayer.player !== wanted { v.playerLayer.player = wanted }
         let gravity: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
         if v.playerLayer.videoGravity != gravity { v.playerLayer.videoGravity = gravity }
+        // audio only has no picture for the window
+        let auto = autoPip && !model.audioOnly
+        if let pip = context.coordinator.pip, pip.canStartPictureInPictureAutomaticallyFromInline != auto {
+            pip.canStartPictureInPictureAutomaticallyFromInline = auto
+        }
     }
 }

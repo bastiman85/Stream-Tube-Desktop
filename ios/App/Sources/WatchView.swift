@@ -151,6 +151,7 @@ struct WatchView: View {
             // in fullscreen the picture and controls are RootView's
             if !model.fullscreen {
                 PlayerSurface(model: model, fill: model.zoom).underSideBar()
+                if model.audioOnly, let video = model.video { AudioOnlyArt(video: video).underSideBar() }
                 PlayerControls(model: model, fullscreen: false, onCollapse: model.collapse)
             }
         }
@@ -330,6 +331,23 @@ extension Font {
     static let titleMedium = Font.system(size: 16, weight: .medium)
 }
 
+/// Audio only (Settings > Player, or the settings sheet): the video's thumbnail where the
+/// picture would be, as on Android.
+struct AudioOnlyArt: View {
+    let video: Video
+
+    var body: some View {
+        Color.black
+            .overlay {
+                AsyncImage(url: URL(string: video.thumbnail.isEmpty ? "https://i.ytimg.com/vi/\(video.id)/hqdefault.jpg" : video.thumbnail)) {
+                    $0.resizable().scaledToFill()
+                } placeholder: { Color.black }
+            }
+            .clipped()
+            .allowsHitTesting(false)
+    }
+}
+
 /// The classic mini player: a 64pt bar above the bottom navigation with the video,
 /// title and channel, play/pause and close, and a 2pt progress line.
 struct MiniPlayer: View {
@@ -339,6 +357,7 @@ struct MiniPlayer: View {
         if let video = model.video {
             HStack(spacing: 0) {
                 PlayerSurface(model: model)
+                    .overlay { if model.audioOnly { AudioOnlyArt(video: video) } }
                     .frame(width: 113.8, height: 64)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.watch?.title ?? video.title).font(.titleSmall).foregroundStyle(Theme.text).lineLimit(1)

@@ -75,12 +75,22 @@ watch page, classic mini player, search), in its dark and light palettes:
   when YouTube sends the commands)
 - the player is the Android app's (`PlayerControls.kt`, `Seekbar.kt`,
   `PlayerSettingsSheet.kt`), drawn over an `AVPlayerLayer`: tap to show or hide (hidden
-  after 3 s while playing), double tap left or right to seek 10 s (more taps add more),
-  hold for 2x, previous / play / next, the seek bar on the video's edge with the scrub
+  after 3 s while playing; Settings > Player), double tap left or right to seek 10 s (more
+  taps add more), hold for 2x (both configurable in Settings > Gestures), previous / play /
+  next, the seek bar on the video's edge with the scrub
   time and the storyboard's frame for it (the player response's storyboard spec, the level
   closest to 200 px wide, as the Android app picks), autoplay switch, captions, and a settings sheet with quality (the HLS variants),
-  speed, captions, audio track, loop, zoom to fill and a sleep timer; fullscreen turns the
-  phone sideways (or turn it yourself), upright leaves it
+  speed, captions, audio track, audio only, loop, zoom to fill and a sleep timer; fullscreen
+  turns the phone sideways (or turn it yourself), upright leaves it
+- Settings > Player (Android's): the start quality on Wi-Fi and on mobile data
+  (`NWPathMonitor`'s expensive path, capped with `preferredMaximumResolution`) or the last
+  one picked, the default speed or each channel's own, autoplay, loop, resume where a video
+  was left (positions kept on this device), audio only (the manifest's audio rendition
+  played alone, the thumbnail in place of the picture), original audio or AVPlayer's own
+  pick, background play, automatic PiP, rotate to fullscreen, the controls' timeout, the
+  title in fullscreen and the scrub preview. Not ported: the preferred codec (AVPlayer picks
+  the HLS variant's codec itself), end screen cards (none in the app), the floating mini
+  player and seek bar chapters
 - dubbed videos play their original audio: YouTube lists every dub in the HLS manifest with
   `DEFAULT=NO`, so AVPlayer would take the first (Arabic); the core
   (`core/src/captions.rs`) reads the manifest's `YT-EXT-XTAGS` (`acont=original`) and the
