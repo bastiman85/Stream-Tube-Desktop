@@ -70,6 +70,24 @@ char *st_watch_later(const char *access_token, const char *video_id);
 // A new private playlist with the video in it: {"ok": "<playlist id>"}.
 char *st_playlist_create(const char *access_token, const char *title, const char *video_id);
 
+// A channel's page: st_channel gives the header ("id", "name", "handle", "avatar",
+// "banner", "subscribers", "video_count", "description"), the tabs [{"title", "kind",
+// "params"}] and the Home tab ("featured", "shelves"); st_channel_tab loads a tab by its
+// params, st_channel_continue its next page (the channel's id, name and avatar go on the
+// cards that don't name their channel): {"videos", "playlists", "channels", "continuation"}.
+char *st_channel(const char *channel_id);
+char *st_channel_tab(const char *channel_id, const char *params);
+char *st_channel_continue(const char *token, const char *channel_id, const char *name, const char *avatar);
+// A channel by its exact name: {"ok": {"id", "name", "avatar", "subscribers"}} or {"ok": null}.
+char *st_channel_lookup(const char *name);
+// A public playlist signed out (PlaylistPage), and its next page (Feed).
+char *st_public_playlist(const char *playlist_id);
+char *st_public_playlist_continue(const char *token);
+// The account's subscription to a channel: {"ok": true | false | null (unknown)}, and
+// subscribing (on != 0) or unsubscribing: {"ok": null}.
+char *st_subscribed(const char *access_token, const char *channel_id);
+char *st_subscribe(const char *access_token, const char *channel_id, int on);
+
 // Watch history reporting: start gives a tracker (JSON) to pass to each report;
 // report is {"cmt", "st", "playing", "rt", "last"}.
 char *st_track_start(const char *access_token, const char *video_id, double position, double len);

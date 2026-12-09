@@ -49,6 +49,10 @@ final class Account: ObservableObject {
     @Published private(set) var info: AccountInfo?
     var signedIn: Bool { info != nil }
 
+    /// The account's subscription to each channel looked at since launch (`checkSubscribed`),
+    /// for the channel page and the watch page to agree.
+    @Published private(set) var subscribed: [String: Bool] = [:]
+
     private var refreshToken: String?
     private var accessToken: String?
     private var expires = Date.distantPast
@@ -104,9 +108,29 @@ final class Account: ObservableObject {
         Keychain.save(.init(refreshToken: refreshToken, info: fresh))
     }
 
+    /// Asks YouTube whether the account is subscribed to a channel (`subscribed`).
+    func checkSubscribed(_ channelId: String) async {
+        guard signedIn, !channelId.isEmpty, let token = try? await token(),
+              let on = try? await Core.subscribed(token, channelId: channelId) else { return }
+        subscribed[channelId] = on
+    }
+
+    /// Subscribes to a channel or unsubscribes: shown at once, put back if YouTube says no.
+    func setSubscribed(_ channelId: String, _ on: Bool) async throws {
+        let before = subscribed[channelId]
+        subscribed[channelId] = on
+        do {
+            try await Core.subscribe(try await token(), channelId: channelId, on)
+        } catch {
+            subscribed[channelId] = before
+            throw error
+        }
+    }
+
     /// Forgets the account on this device (the Keychain item too).
     func signOut() {
         Keychain.clear()
+        subscribed = [:]
         refreshToken = nil
         accessToken = nil
         expires = .distantPast
