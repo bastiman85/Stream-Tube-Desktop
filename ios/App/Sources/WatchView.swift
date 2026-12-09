@@ -19,6 +19,10 @@ struct WatchView: View {
     @AppStorage(FeedPrefs.hideComments) private var hideComments = false
     @AppStorage(FeedPrefs.hideRelated) private var hideRelated = false
     @AppStorage(FeedPrefs.hideDescription) private var hideDescription = false
+    @AppStorage(RYDPrefs.enabled) private var rydEnabled = true
+    @AppStorage(RYDPrefs.percentage) private var rydPercentage = false
+    /// Return YouTube Dislike's votes for the video on the page
+    @State private var votes: Votes?
 
     /// the space on each side of the fold
     private static let foldMargin: CGFloat = 16
@@ -199,11 +203,16 @@ struct WatchView: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     HStack(spacing: 0) {
-                        PillContent(icon: "hand.thumbsup", title: w?.likes ?? "")
+                        PillContent(icon: "hand.thumbsup", title: likesLabel(w?.likes, video.id))
                         Rectangle().fill(Theme.divider).frame(width: 1, height: 20)
-                        PillContent(icon: "hand.thumbsdown", title: "")
+                        // Settings > Return YouTube Dislike
+                        PillContent(icon: "hand.thumbsdown", title: rydEnabled && votes?.id == video.id ? ReturnDislike.label(votes, percentage: rydPercentage) ?? "" : "")
                     }
                     .pillBackground()
+                    .task(id: "\(video.id) \(rydEnabled)") {
+                        guard rydEnabled, votes?.id != video.id else { return }
+                        votes = await ReturnDislike.votes(video.id)
+                    }
                     ShareLink(item: URL(string: "https://youtu.be/\(video.id)")!) {
                         PillContent(icon: "arrowshape.turn.up.right", title: "Share").pillBackground()
                     }
@@ -245,6 +254,15 @@ struct WatchView: View {
                 ProgressView().tint(Theme.text2).frame(maxWidth: .infinity).padding(.top, 32)
             }
         }
+    }
+}
+
+extension WatchView {
+    /// YouTube's like count, else Return YouTube Dislike's (as on Android).
+    private func likesLabel(_ likes: String?, _ id: String) -> String {
+        if let likes, !likes.isEmpty { return likes }
+        guard rydEnabled, let votes, votes.id == id, votes.likes >= 0 else { return "" }
+        return ReturnDislike.compact(votes.likes)
     }
 }
 

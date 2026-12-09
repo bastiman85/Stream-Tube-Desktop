@@ -5,9 +5,13 @@ import SwiftUI
 /// The Shorts tab (Android `ui/screens/shorts/ShortsScreen.kt`): a full-screen vertical
 /// pager. Each Short plays looped on its own player, only while it is the page on
 /// screen; the feed goes on from YouTube's Shorts sequence as the end nears. The main
-/// player pauses while Shorts are open.
+/// player pauses while Shorts are open. With Settings > Shorts > "Full screen Shorts"
+/// the status bar hides (RootView hides the navigation bar and the mini player) and a
+/// back arrow in place of the title goes Home.
 struct ShortsView: View {
     var openSearch: () -> Void
+    /// the back arrow in full screen: to Home
+    var goHome: () -> Void = {}
     @EnvironmentObject private var model: PlayerModel
     @EnvironmentObject private var account: Account
     @Environment(\.scenePhase) private var scenePhase
@@ -20,6 +24,7 @@ struct ShortsView: View {
     @State private var ratings: [String: Rating] = [:]
     @State private var comments: CommentsTarget?
     @State private var toast: String?
+    @AppStorage(ShortsPrefs.fullscreen) private var fullscreen = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -39,7 +44,14 @@ struct ShortsView: View {
                 pager
             }
             HStack {
-                Text("Shorts").font(.titleLarge).foregroundStyle(.white).padding(.leading, 12)
+                if fullscreen {
+                    Button(action: goHome) {
+                        Image(systemName: "arrow.left").font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48)
+                    }
+                    .accessibilityLabel("Back")
+                } else {
+                    Text("Shorts").font(.titleLarge).foregroundStyle(.white).padding(.leading, 12)
+                }
                 Spacer()
                 Button(action: openSearch) {
                     Image(systemName: "magnifyingglass").font(.system(size: 20)).foregroundStyle(.white).frame(width: 48, height: 48)
@@ -60,6 +72,8 @@ struct ShortsView: View {
             }
         }
         .background(Color.black.ignoresSafeArea(edges: .top))
+        .statusBarHidden(fullscreen)
+        .persistentSystemOverlays(fullscreen ? .hidden : .automatic)
         .onAppear { model.player.pause() }
         .task { if items.isEmpty { await loadFirst() } }
         .task(id: toast) {
@@ -184,6 +198,10 @@ private struct ShortPage: View {
     @AppStorage(FeedPrefs.hideComments) private var hideComments = false
     @AppStorage(GesturePrefs.holdForSpeed) private var holdForSpeed = true
     @AppStorage(GesturePrefs.holdSpeed) private var holdSpeed = GesturePrefs.defaultHoldSpeed
+    @AppStorage(RYDPrefs.enabled) private var rydEnabled = true
+    @AppStorage(RYDPrefs.shorts) private var rydShorts = true
+    /// Return YouTube Dislike's votes (Settings > Shorts > "Dislikes on Shorts")
+    @State private var votes: Votes?
 
     var body: some View {
         ZStack {
@@ -254,6 +272,9 @@ private struct ShortPage: View {
             try? await Task.sleep(for: .milliseconds(600))
             withAnimation { tapIcon = nil }
         }
+        .task(id: rydEnabled && rydShorts) {
+            votes = rydEnabled && rydShorts ? await ReturnDislike.votes(video.id) : nil
+        }
     }
 
     private var overlay: some View {
@@ -284,10 +305,10 @@ private struct ShortPage: View {
         VStack(spacing: 12) {
             let liked = rating == .like, disliked = rating == .dislike
             Button { onRate(liked ? .removelike : .like) } label: {
-                RailButton(icon: "hand.thumbsup.fill", label: short.likes.isEmpty ? "Like" : short.likes, active: liked)
+                RailButton(icon: "hand.thumbsup.fill", label: likesLabel(liked), active: liked)
             }
             Button { onRate(disliked ? .removelike : .dislike) } label: {
-                RailButton(icon: "hand.thumbsdown.fill", label: "Dislike", active: disliked)
+                RailButton(icon: "hand.thumbsdown.fill", label: ReturnDislike.label(votes, disliked: disliked) ?? "Dislike", active: disliked)
             }
             // Settings > Feed & content > Hide comments, as on Android
             if !hideComments {
@@ -300,6 +321,13 @@ private struct ShortPage: View {
             }
         }
         .buttonStyle(.plain)
+    }
+
+    /// YouTube's like count, else Return YouTube Dislike's (as on Android), else "Like".
+    private func likesLabel(_ liked: Bool) -> String {
+        if !short.likes.isEmpty { return short.likes }
+        guard let votes, votes.likes >= 0 else { return "Like" }
+        return ReturnDislike.compact(votes.likes + (liked ? 1 : 0))
     }
 
     private func toggle() {
@@ -317,8 +345,9 @@ private struct ShortPage: View {
 }
 
 /// A Short's own player: the HLS stream from `Core.playback`, looped (or, with "Play next
-/// automatically", telling `ended` instead), in its original audio track, reported to the
-/// watch history like the main player.
+/// automatically", telling `ended` instead), in its original audio track (Settings >
+/// Player > "Force original audio"; off, AVPlayer picks), reported to the watch history
+/// like the main player.
 @MainActor
 final class ShortPlayer: ObservableObject {
     let player = AVPlayer()
@@ -402,8 +431,10 @@ final class ShortPlayer: ObservableObject {
                 guard !Task.isCancelled, let url = URL(string: p.hls_url) else { return }
                 let asset = AVURLAsset(url: url)
                 let item = AVPlayerItem(asset: asset)
-                // the original audio track, chosen before playing, so a dub never starts
-                _ = await AudioChoice.selectOriginal(asset, item: item, hls: p.hls_url)
+                // the original audio track, chosen before playing, so a dub never starts;
+                // without "Force original audio" AVPlayer's own pick (the device language's dub)
+                let audio = await AudioChoice.selectOriginal(asset, item: item, hls: p.hls_url)
+                if !PlayerPrefs.forceOriginal, let group = audio?.group { item.selectMediaOptionAutomatically(in: group) }
                 guard !Task.isCancelled else { return }
                 title = p.title
                 channel = p.channel
