@@ -10,6 +10,8 @@ struct HomeView: View {
     @EnvironmentObject private var account: Account
     @AppStorage(ContentLocale.languageKey) private var language = ""
     @AppStorage(ContentLocale.regionKey) private var region = ""
+    @AppStorage(FeedPrefs.homeFeed) private var homeFeed = "foryou"
+    @AppStorage(FeedPrefs.hideExplore) private var hideExplore = false
     @StateObject private var home = SignedInList()
     @State private var chip = 0
     @State private var feeds: [Int: [Video]] = [:]
@@ -25,12 +27,16 @@ struct HomeView: View {
         ("Movies & trailers", "official trailer"),
     ]
 
+    /// "Hide Explore chips" leaves All (Android also keeps Recently uploaded, which the
+    /// prototype doesn't have)
+    private var shownChips: Range<Int> { hideExplore ? 0..<1 : chips.indices }
+
     var body: some View {
         VStack(spacing: 0) {
             MainTopBar(openSearch: openSearch)
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    ForEach(chips.indices, id: \.self) { i in
+                    ForEach(shownChips, id: \.self) { i in
                         ChipView(title: chips[i].0, selected: i == chip)
                             .onTapGesture { chip = i }
                     }
@@ -44,26 +50,32 @@ struct HomeView: View {
             .padding(.bottom, 8)
 
             if chip == 0 && account.signedIn {
-                VideoFeed(list: home, empty: "Your home feed is empty.")
+                VideoFeed(list: home, empty: "Your home feed is empty.", filtering: .feed)
             } else {
                 searchFeed
             }
         }
         .task(id: chip) { await load(force: false) }
-        // a new account, content language or region: everything loads again
-        .task(id: "\(account.info?.name ?? "")|\(language)|\(region)") {
+        .onChange(of: hideExplore, initial: true) { if !shownChips.contains(chip) { chip = 0 } }
+        // a new account, content language, region or home feed: everything loads again
+        .task(id: "\(account.info?.name ?? "")|\(language)|\(region)|\(homeFeed)") {
             feeds = [:]
             home.reset()
             // signed out again: "All" goes back to its search
             guard account.signedIn else { return await load(force: false) }
-            await home.load(account) { try await Core.home($0) }
+            // "Subscriptions only": the subscriptions feed in place of the home feed
+            if homeFeed == "subscriptions" {
+                await home.load(account) { try await Core.subscriptions($0) }
+            } else {
+                await home.load(account) { try await Core.home($0) }
+            }
         }
     }
 
     private var searchFeed: some View {
         ScrollView {
             if let videos = feeds[chip] {
-                VideoGrid(videos: videos)
+                VideoGrid(videos: videos, filtering: .feed)
             } else if let error {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
             } else {

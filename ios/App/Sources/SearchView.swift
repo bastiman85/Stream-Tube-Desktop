@@ -46,7 +46,7 @@ struct SearchView: View {
                 } else if let error {
                     ContentUnavailableView("Couldn't search", systemImage: "exclamationmark.triangle", description: Text(error))
                 } else {
-                    VideoGrid(videos: results)
+                    VideoGrid(videos: results, filtering: .search)
                     .padding(.top, 8)
                 }
             }

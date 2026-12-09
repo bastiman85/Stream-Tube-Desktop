@@ -436,6 +436,8 @@ final class SignedInList: ObservableObject {
 struct VideoFeed: View {
     @ObservedObject var list: SignedInList
     let empty: String
+    /// the Feed & content filters (Home and Subscriptions; not history or playlists)
+    var filtering = Filtering.off
     @EnvironmentObject private var model: PlayerModel
 
     var body: some View {
@@ -444,7 +446,7 @@ struct VideoFeed: View {
                 if videos.isEmpty {
                     ContentUnavailableView(empty, systemImage: "play.rectangle")
                 } else {
-                    VideoGrid(videos: videos) { list.more(after: $0) }
+                    VideoGrid(videos: videos, filtering: filtering) { list.more(after: $0) }
                 }
             } else if let error = list.error {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
