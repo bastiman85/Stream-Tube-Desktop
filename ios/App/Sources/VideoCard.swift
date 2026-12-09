@@ -14,8 +14,13 @@ struct VideoCard: View {
     @State private var downloading = false
 
     var body: some View {
+        // DeArrow's title and thumbnail when they're turned on (Android `rememberBranding`)
+        WithBranding(video: video) { branding in card(branding) }
+    }
+
+    private func card(_ branding: Branding) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Thumbnail(video: video)
+            Thumbnail(video: video, override: branding.thumbnail)
                 .padding(.horizontal, 12)
             HStack(alignment: .top, spacing: 6) {
                 if hideAvatars {
@@ -30,7 +35,7 @@ struct VideoCard: View {
                         .accessibilityLabel(video.channel)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(video.title)
+                    Text(branding.title ?? video.title)
                         .font(.system(size: 15, weight: .medium))
                         .lineSpacing(3)
                         .foregroundStyle(Theme.text)
@@ -74,12 +79,24 @@ struct CardRemoval {
 struct Thumbnail: View {
     let video: Video
     var corner: CGFloat = 12
+    /// another image to show instead (DeArrow's); the original if it fails to load
+    var override: String?
 
     var body: some View {
         Color.clear
             .aspectRatio(16 / 9, contentMode: .fit)
             .overlay {
-                AsyncImage(url: URL(string: video.thumbnail)) { $0.resizable().scaledToFill() } placeholder: { Theme.skeleton }
+                if let override {
+                    AsyncImage(url: URL(string: override)) { phase in
+                        switch phase {
+                        case .success(let image): image.resizable().scaledToFill()
+                        case .failure: original
+                        default: Theme.skeleton
+                        }
+                    }
+                } else {
+                    original
+                }
             }
             .overlay(alignment: .bottomTrailing) { DurationBadge(video: video).padding(6) }
             // YouTube's red bar along the bottom: how much the account has watched
@@ -95,6 +112,10 @@ struct Thumbnail: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: corner))
+    }
+
+    private var original: some View {
+        AsyncImage(url: URL(string: video.thumbnail)) { $0.resizable().scaledToFill() } placeholder: { Theme.skeleton }
     }
 }
 
