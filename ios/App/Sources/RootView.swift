@@ -32,6 +32,7 @@ struct RootView: View {
     @State private var fold = Fold()
     @State private var sideBar = SideBar()
     @AppStorage(FeedPrefs.hideShortsNavButton) private var hideShortsTab = false
+    @AppStorage(PlayerPrefs.rotateToFullscreen) private var rotate = true
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -82,6 +83,7 @@ struct RootView: View {
                         ZStack {
                             Color.black.ignoresSafeArea()
                             PlayerSurface(model: model, fill: model.zoom).ignoresSafeArea()
+                            if model.audioOnly, let video = model.video { AudioOnlyArt(video: video).ignoresSafeArea() }
                             PlayerControls(model: model, fullscreen: true)
                         }
                     }
@@ -105,13 +107,14 @@ struct RootView: View {
         .background(HingeReader(halfOpen: $fold.halfOpen))
         .background(SideBarReader(sideBar: $sideBar).ignoresSafeArea())
         .background(
-            // turning the phone sideways while watching goes fullscreen, upright leaves it;
-            // with room for the page beside the video (iPad, the iPhone Duo's inner screen)
-            // the watch page goes to two columns instead
+            // turning the phone sideways while watching goes fullscreen (Settings > Player >
+            // "Rotate to fullscreen"), upright leaves it; with room for the page beside the
+            // video (iPad, the iPhone Duo's inner screen) the watch page goes to two columns
+            // instead
             GeometryReader { g in
                 Color.clear.onChange(of: g.size, initial: true) { _, size in fold.window = size }
                 .onChange(of: g.size.width > g.size.height) { _, landscape in
-                    if landscape && verticalSizeClass == .compact && model.expanded && model.video != nil && !model.fullscreen {
+                    if landscape && rotate && verticalSizeClass == .compact && model.expanded && model.video != nil && !model.fullscreen {
                         withAnimation(.easeInOut(duration: 0.25)) { model.fullscreen = true }
                     } else if !landscape && model.fullscreen {
                         withAnimation(.easeInOut(duration: 0.25)) { model.fullscreen = false }

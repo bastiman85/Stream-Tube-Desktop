@@ -46,9 +46,11 @@ struct PlayerControls: View {
     @AppStorage(GesturePrefs.swipeBrightness) private var swipeBrightness = true
     @AppStorage(GesturePrefs.swipeVolume) private var swipeVolume = true
     @AppStorage(GesturePrefs.swipeToDismiss) private var swipeToDismiss = true
-
-    /// Android's default `controlsTimeoutSec`
-    private let timeout: Double = 3
+    /// Settings > Player: "Hide controls after", "Show video title in player", "Seek bar
+    /// preview thumbnails"
+    @AppStorage(PlayerPrefs.controlsTimeout) private var timeout = PlayerPrefs.defaultControlsTimeout
+    @AppStorage(PlayerPrefs.showTitleInPlayer) private var showTitle = true
+    @AppStorage(PlayerPrefs.seekbarThumbnails) private var thumbnails = true
     private let doubleTap: Double = 0.3
 
     var body: some View {
@@ -167,7 +169,7 @@ struct PlayerControls: View {
         // auto-hide while playing
         .task(id: "\(visible)-\(interaction)-\(model.isPlaying)-\(scrub == nil)") {
             guard visible, model.isPlaying, scrub == nil else { return }
-            try? await Task.sleep(for: .seconds(timeout))
+            try? await Task.sleep(for: .seconds(Double(timeout)))
             if !Task.isCancelled { visible = false }
         }
         .task(id: seekTick) {
@@ -210,8 +212,7 @@ struct PlayerControls: View {
                                 pendingTap?.cancel()
                                 holding = true
                                 visible = false
-                                model.holdSpeed(true)
-                                model.player.rate = Float(holdSpeed)
+                                model.holdSpeed(Float(holdSpeed))
                             }
                             return
                         }
@@ -232,7 +233,7 @@ struct PlayerControls: View {
                         pressTask?.cancel()
                         if holding {
                             holding = false
-                            model.holdSpeed(false)
+                            model.holdSpeed(nil)
                             return
                         }
                         if let mode = swipe {
@@ -347,7 +348,7 @@ struct PlayerControls: View {
                 if fullscreen { model.setFullscreen(false) } else { onCollapse() }
             }
             .padding(6)
-            if fullscreen {
+            if fullscreen && showTitle {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(model.watch?.title ?? model.video?.title ?? "").font(.titleMedium).foregroundStyle(.white).lineLimit(1)
                     Text(model.watch?.channel ?? model.video?.channel ?? "").font(.bodySmall).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
@@ -453,7 +454,7 @@ struct PlayerControls: View {
         let w: CGFloat = 170
         let x = min(max(width * frac - w / 2, 8), width - w - 8)
         return VStack(spacing: 6) {
-            if let board = model.storyboard, let frame = board.frame(at: seconds, length: model.duration) {
+            if thumbnails, let board = model.storyboard, let frame = board.frame(at: seconds, length: model.duration) {
                 StoryboardFrame(url: frame.url, rect: frame.rect)
                     .frame(width: 160, height: 160 * CGFloat(board.height) / CGFloat(board.width))
                     .background(.black)
@@ -693,8 +694,8 @@ private struct SeekRipple: View {
 }
 
 /// The player's settings (Android `PlayerSettingsSheet.kt`): quality, speed, captions,
-/// the audio track (when the video has dubs), loop, zoom to fill and the sleep timer, each
-/// list on its own page.
+/// the audio track (when the video has dubs), audio only, loop, zoom to fill and the sleep
+/// timer, each list on its own page.
 struct PlayerSettingsSheet: View {
     @ObservedObject var model: PlayerModel
     @Environment(\.dismiss) private var dismiss
@@ -753,7 +754,7 @@ struct PlayerSettingsSheet: View {
 
     @ViewBuilder private var main: some View {
         let live = model.video?.is_live ?? false
-        if !model.qualities.isEmpty {
+        if !model.qualities.isEmpty && !model.audioOnly {
             let h = model.playingHeight
             MenuRow(icon: "slider.horizontal.3", title: "Quality", value: model.quality == 0 ? "Auto" + (h > 0 ? " (\(h)p)" : "") : "\(model.quality)p") { page = .quality }
         }
@@ -765,6 +766,10 @@ struct PlayerSettingsSheet: View {
         }
         if model.audioTracks.count > 1 {
             MenuRow(icon: "speaker.wave.2", title: "Audio track", value: model.audioTrack?.label ?? "Default") { page = .audio }
+        }
+        // Android's "Audio only" row: the audio rendition alone, from the same spot
+        if model.canAudioOnly {
+            ToggleRow(icon: "headphones", title: "Audio only", on: model.audioOnly) { model.setAudioOnly($0); dismiss() }
         }
         ToggleRow(icon: "repeat", title: "Loop video", on: model.loop) { model.loop = $0 }
         ToggleRow(icon: "aspectratio", title: "Zoom to fill", on: model.zoom) { model.zoom = $0 }
