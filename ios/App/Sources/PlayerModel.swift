@@ -225,21 +225,26 @@ final class PlayerModel: ObservableObject {
 
     /// The video menu's player items (`.environment(\.videoMenuActions, model.menuActions)`):
     /// the queue's while something plays, as on Android, and "Play as audio" always.
-    var menuActions: VideoMenuActions {
+    /// Made once: a new value on every redraw (four a second while a video plays) made
+    /// every card and open menu redraw too, so menus flickered and lost their taps.
+    var menuActions: VideoMenuActions { video != nil ? menuWhilePlaying : menuIdle }
+    private lazy var menuIdle: VideoMenuActions = {
         var a = VideoMenuActions()
-        if video != nil {
-            a.playNext = { [weak self] v in
-                self?.playNext(v)
-                Toast.show("Playing next")
-            }
-            a.addToQueue = { [weak self] v in
-                self?.addToQueue(v)
-                Toast.show("Added to queue")
-            }
-        }
         a.playAsAudio = { [weak self] v in self?.open(v, audioOnly: true) }
         return a
-    }
+    }()
+    private lazy var menuWhilePlaying: VideoMenuActions = {
+        var a = menuIdle
+        a.playNext = { [weak self] v in
+            self?.playNext(v)
+            Toast.show("Playing next")
+        }
+        a.addToQueue = { [weak self] v in
+            self?.addToQueue(v)
+            Toast.show("Added to queue")
+        }
+        return a
+    }()
 
     private func open(_ v: Video, remember: Bool, localFile: URL? = nil, audio: Bool = false) {
         withAnimation(.spring(duration: 0.3)) { expanded = true }
