@@ -87,8 +87,10 @@ struct RootView: View {
                 .persistentSystemOverlays(.hidden)
                 .transition(.opacity)
                 .zIndex(2)
-                // swipe down to leave fullscreen
+                // swipe down to leave fullscreen: PlayerControls does it itself (Settings >
+                // Gestures); the tabletop layout has no PlayerControls, so it is done here
                 .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { v in
+                    guard fold.upright, GesturePrefs.swipeToDismissEnabled else { return }
                     if v.translation.height > 80 && abs(v.translation.width) < v.translation.height { model.setFullscreen(false) }
                 })
             }
