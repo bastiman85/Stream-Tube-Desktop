@@ -151,7 +151,11 @@ fn agent() -> Result<ureq::Agent> {
 fn post_json(url: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value> {
     let (status, v) = post_json_status(url, body, headers)?;
     if status >= 400 {
-        return Err(anyhow!("HTTP {status}"));
+        // YouTube says why in `error.message` (e.g. a call the client may not make)
+        return Err(match v.pointer("/error/message").and_then(Value::as_str) {
+            Some(why) => anyhow!("HTTP {status}: {why}"),
+            None => anyhow!("HTTP {status}"),
+        });
     }
     Ok(v)
 }

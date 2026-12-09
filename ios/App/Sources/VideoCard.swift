@@ -154,7 +154,7 @@ struct VideoGrid: View {
     var onAppear: (Video) -> Void = { _ in }
     /// the list's own "remove" item in each card's ⋮
     var removal: CardRemoval?
-    @EnvironmentObject private var model: PlayerModel
+    @Environment(\.openVideo) private var openVideo
     @AppStorage(FeedPrefs.hideShorts) private var hideShorts = false
     @AppStorage(FeedPrefs.hideLive) private var hideLive = false
     @AppStorage(FeedPrefs.hideUpcoming) private var hideUpcoming = false
@@ -182,10 +182,33 @@ struct VideoGrid: View {
             : [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)]
         LazyVGrid(columns: grid, spacing: 0) {
             ForEach(shown) { v in
-                VideoCard(video: v, onTap: { model.open(v) }, removal: removal)
+                VideoCard(video: v, onTap: { openVideo(v) }, removal: removal)
                     // the last card shown stands for the hidden ones after it (loading more)
                     .onAppear { onAppear(v == shown.last ? videos.last ?? v : v) }
             }
         }
+    }
+}
+
+/// Opens a video in the player. A grid takes it from the environment instead of observing
+/// the whole PlayerModel, which redrew every card and its menu four times a second while
+/// a video played (menus flickered and lost their taps).
+extension EnvironmentValues {
+    @Entry var openVideo: (Video) -> Void = { _ in }
+}
+
+/// The watch page's related videos, apart from the page so the player's progress doesn't
+/// redraw them.
+struct RelatedList: View {
+    let related: [Video]
+    @Environment(\.openVideo) private var openVideo
+
+    var body: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(related) { v in
+                VideoCard(video: v) { openVideo(v) }
+            }
+        }
+        .padding(.top, 8)
     }
 }

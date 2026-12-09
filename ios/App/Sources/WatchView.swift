@@ -122,12 +122,7 @@ struct WatchView: View {
     }
 
     private func relatedList(_ related: [Video]) -> some View {
-        LazyVStack(spacing: 0) {
-            ForEach(related) { v in
-                VideoCard(video: v) { model.open(v) }
-            }
-        }
-        .padding(.top, 8)
+        RelatedList(related: related)
     }
 
     /// The player: 16:9 at the page's width, or `height` high.

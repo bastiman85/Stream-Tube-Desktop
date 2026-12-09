@@ -228,6 +228,8 @@ final class PlayerModel: ObservableObject {
     /// Made once: a new value on every redraw (four a second while a video plays) made
     /// every card and open menu redraw too, so menus flickered and lost their taps.
     var menuActions: VideoMenuActions { video != nil ? menuWhilePlaying : menuIdle }
+    /// `\.openVideo` for grids and lists, made once for the same reason
+    lazy var openVideo: (Video) -> Void = { [weak self] v in self?.open(v) }
     private lazy var menuIdle: VideoMenuActions = {
         var a = VideoMenuActions()
         a.playAsAudio = { [weak self] v in self?.open(v, audioOnly: true) }

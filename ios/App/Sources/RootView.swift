@@ -130,6 +130,7 @@ struct RootView: View {
         .onChange(of: fold.upright, initial: true) { _, upright in model.stayUpright = upright }
         .environment(\.sideBar, sideBar)
         // the video menu's queue and "Play as audio" (kept apart from other menu actions)
+        .environment(\.openVideo, model.openVideo)
         .transformEnvironment(\.videoMenuActions) {
             let actions = model.menuActions
             $0.playNext = actions.playNext
