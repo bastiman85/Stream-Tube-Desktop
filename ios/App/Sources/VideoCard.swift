@@ -5,14 +5,21 @@ import SwiftUI
 struct VideoCard: View {
     let video: Video
     var onTap: () -> Void
+    @AppStorage(FeedPrefs.hideChannelAvatars) private var hideAvatars = false
+    @AppStorage(FeedPrefs.hideViewCounts) private var hideViews = false
+    @AppStorage(FeedPrefs.blockedChannels) private var blocked = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Thumbnail(video: video)
                 .padding(.horizontal, 12)
             HStack(alignment: .top, spacing: 6) {
-                Avatar(url: video.avatar, size: 36)
-                    .frame(width: 48, height: 48)
+                if hideAvatars {
+                    Color.clear.frame(width: 0, height: 0)
+                } else {
+                    Avatar(url: video.avatar, size: 36)
+                        .frame(width: 48, height: 48)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(video.title)
                         .font(.system(size: 15, weight: .medium))
@@ -20,7 +27,7 @@ struct VideoCard: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
-                    Text(video.meta)
+                    Text(hideViews ? [video.channel, video.published].filter { !$0.isEmpty }.joined(separator: " • ") : video.meta)
                         .font(.bodySmall)
                         .foregroundStyle(Theme.text2)
                         .lineLimit(2)
@@ -29,6 +36,10 @@ struct VideoCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Menu {
                     ShareLink(item: URL(string: "https://youtu.be/\(video.id)")!) { Label("Share", systemImage: "arrowshape.turn.up.right") }
+                    if !video.channel.isEmpty {
+                        // Android's "Don't recommend channel": its videos leave the feeds
+                        Button { block() } label: { Label("Don't recommend channel", systemImage: "nosign") }
+                    }
                 } label: {
                     Image(systemName: "ellipsis")
                         .rotationEffect(.degrees(90))
@@ -43,6 +54,14 @@ struct VideoCard: View {
         .padding(.bottom, 20)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
+    }
+
+    private func block() {
+        var list: [BlockedChannel] = FeedPrefs.decode(blocked)
+        let channel = BlockedChannel(id: video.channel_id, name: video.channel)
+        guard !list.contains(where: { $0.matches(video) }) else { return }
+        list.append(channel)
+        blocked = FeedPrefs.encode(list)
     }
 }
 
@@ -86,15 +105,37 @@ struct DurationBadge: View {
 /// the iPhone Duo's inner screen, two or three on an iPad.
 struct VideoGrid: View {
     let videos: [Video]
+    /// the Feed & content filters it applies
+    var filtering = Filtering.off
     /// a card came on screen (to load more near the end)
     var onAppear: (Video) -> Void = { _ in }
     @EnvironmentObject private var model: PlayerModel
+    @AppStorage(FeedPrefs.hideShorts) private var hideShorts = false
+    @AppStorage(FeedPrefs.hideLive) private var hideLive = false
+    @AppStorage(FeedPrefs.hideUpcoming) private var hideUpcoming = false
+    @AppStorage(FeedPrefs.hideWatched) private var hideWatched = false
+    @AppStorage(WatchedVideos.key) private var watched = ""
+    @AppStorage(FeedPrefs.blockedKeywords) private var keywords = ""
+    @AppStorage(FeedPrefs.blockedChannels) private var channels = ""
+
+    private var shown: [Video] {
+        guard filtering != .off else { return videos }
+        let filter = ContentFilter(
+            hideShorts: hideShorts, hideLive: hideLive, hideUpcoming: hideUpcoming,
+            watched: hideWatched && filtering == .feed ? WatchedVideos.ids(watched) : [],
+            keywords: (FeedPrefs.decode(keywords) as [String]).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty },
+            channels: FeedPrefs.decode(channels)
+        )
+        return videos.filter(filter.allows)
+    }
 
     var body: some View {
+        let shown = shown
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)], spacing: 0) {
-            ForEach(videos) { v in
+            ForEach(shown) { v in
                 VideoCard(video: v) { model.open(v) }
-                    .onAppear { onAppear(v) }
+                    // the last card shown stands for the hidden ones after it (loading more)
+                    .onAppear { onAppear(v == shown.last ? videos.last ?? v : v) }
             }
         }
     }

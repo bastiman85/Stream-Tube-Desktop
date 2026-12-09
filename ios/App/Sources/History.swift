@@ -32,6 +32,7 @@ final class HistoryReporter {
         guard videoId != id else { return }
         finish(at: nil)
         videoId = id
+        if UserDefaults.standard.object(forKey: Self.settingKey) as? Bool ?? true { WatchedVideos.record(id) }
         guard enabled, let account else { return }
         started = Date()
         lastPing = Date()
@@ -94,5 +95,24 @@ final class HistoryReporter {
             await previous?.value
             await work()
         }
+    }
+}
+
+/// The ids of the videos watched on this device, newest last, for "Hide watched videos"
+/// (Android keeps its own history; the account's is only on YouTube). Kept while "Save
+/// watch history" is on, signed in or not.
+enum WatchedVideos {
+    static let key = "watchedVideos"
+    private static let limit = 2000
+
+    static func ids(_ raw: String) -> Set<String> {
+        Set(raw.split(separator: "\n").map(String.init))
+    }
+
+    static func record(_ id: String) {
+        let d = UserDefaults.standard
+        var list = (d.string(forKey: key) ?? "").split(separator: "\n").map(String.init).filter { $0 != id }
+        list.append(id)
+        d.set(list.suffix(limit).joined(separator: "\n"), forKey: key)
     }
 }

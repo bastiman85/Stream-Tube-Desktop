@@ -31,6 +31,7 @@ struct RootView: View {
     @State private var searching = false
     @State private var fold = Fold()
     @State private var sideBar = SideBar()
+    @AppStorage(FeedPrefs.hideShortsNavButton) private var hideShortsTab = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -107,17 +108,20 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             model.scenePhase(phase)
         }
+        // "Hide Shorts button": off the Shorts tab when it goes
+        .onChange(of: hideShortsTab, initial: true) { if hideShortsTab && tab == .shorts { tab = .home } }
     }
 }
 
 struct BottomNav: View {
     @Binding var tab: Tab
+    @AppStorage(FeedPrefs.hideShortsNavButton) private var hideShortsTab = false
 
     var body: some View {
         VStack(spacing: 0) {
             Theme.divider.frame(height: 1)
             HStack(spacing: 0) {
-                ForEach(Tab.allCases, id: \.self) { t in
+                ForEach(Tab.allCases.filter { !(hideShortsTab && $0 == .shorts) }, id: \.self) { t in
                     Button { tab = t } label: {
                         VStack(spacing: 2) {
                             Image(systemName: t == tab ? t.icon.1 : t.icon.0)

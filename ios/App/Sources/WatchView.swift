@@ -14,6 +14,11 @@ struct WatchView: View {
     @State private var showDescription = false
     @State private var comments: CommentsTarget?
     @State private var drag: CGFloat = 0
+    @AppStorage(FeedPrefs.hideViewCounts) private var hideViews = false
+    @AppStorage(FeedPrefs.hideSubscriberCounts) private var hideSubscribers = false
+    @AppStorage(FeedPrefs.hideComments) private var hideComments = false
+    @AppStorage(FeedPrefs.hideRelated) private var hideRelated = false
+    @AppStorage(FeedPrefs.hideDescription) private var hideDescription = false
 
     /// the space on each side of the fold
     private static let foldMargin: CGFloat = 16
@@ -65,7 +70,9 @@ struct WatchView: View {
             }
             .frame(width: left)
             ScrollView {
-                if let related = model.watch?.related {
+                if hideRelated {
+                    EmptyView()
+                } else if let related = model.watch?.related {
                     relatedList(related)
                 } else {
                     ProgressView().tint(Theme.text2).frame(maxWidth: .infinity).padding(.top, 32)
@@ -159,22 +166,22 @@ struct WatchView: View {
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(2)
-                (Text([w?.views ?? video.views, w?.date ?? video.published].filter { !$0.isEmpty }.joined(separator: " • "))
-                    + Text("  ...more").fontWeight(.semibold))
+                (Text([hideViews ? "" : w?.views ?? video.views, w?.date ?? video.published].filter { !$0.isEmpty }.joined(separator: " • "))
+                    + Text(hideDescription ? "" : "  ...more").fontWeight(.semibold))
                     .font(.bodySmall)
                     .foregroundStyle(Theme.text2)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture { showDescription = true }
+            .onTapGesture { if !hideDescription { showDescription = true } }
 
             // channel row
             HStack(spacing: 12) {
                 Avatar(url: w?.avatar ?? video.avatar, size: 40)
                 HStack(spacing: 8) {
                     Text(w?.channel ?? video.channel).font(.titleSmall).foregroundStyle(Theme.text).lineLimit(1)
-                    if let subs = w?.subscribers, !subs.isEmpty {
+                    if let subs = w?.subscribers, !subs.isEmpty, !hideSubscribers {
                         Text(subs.replacingOccurrences(of: " subscribers", with: "")).font(.bodySmall).foregroundStyle(Theme.text2).lineLimit(1)
                     }
                 }
@@ -211,7 +218,7 @@ struct WatchView: View {
             .clipped()
 
             // comments teaser
-            if let count = w?.comment_count, !count.isEmpty {
+            if let count = w?.comment_count, !count.isEmpty, !hideComments {
                 HStack(spacing: 6) {
                     Text("Comments").font(.titleSmall).foregroundStyle(Theme.text)
                     Text(count).font(.bodySmall).foregroundStyle(Theme.text2)
@@ -229,7 +236,7 @@ struct WatchView: View {
             }
 
             // related videos, the same cards as Home (their own column when sideways)
-            if !showRelated {
+            if !showRelated || hideRelated {
                 EmptyView()
             } else if let related = w?.related {
                 relatedList(related)
@@ -280,6 +287,7 @@ struct DescriptionSheet: View {
     let watch: Watch?
     let video: Video?
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(FeedPrefs.hideViewCounts) private var hideViews = false
 
     var body: some View {
         NavigationStack {
@@ -288,7 +296,7 @@ struct DescriptionSheet: View {
                     Text(watch?.title ?? video?.title ?? "").font(.titleMedium).foregroundStyle(Theme.text)
                     HStack {
                         stat(watch?.likes ?? "", "Likes")
-                        stat(watch?.views ?? video?.views ?? "", "Views")
+                        if !hideViews { stat(watch?.views ?? video?.views ?? "", "Views") }
                         stat(watch?.date ?? video?.published ?? "", "")
                     }
                     Text(watch?.description ?? "")

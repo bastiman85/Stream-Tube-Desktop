@@ -12,7 +12,7 @@ struct SubscriptionsView: View {
         VStack(spacing: 0) {
             MainTopBar(openSearch: openSearch)
             if account.signedIn {
-                VideoFeed(list: list, empty: "No new videos from your subscriptions.")
+                VideoFeed(list: list, empty: "No new videos from your subscriptions.", filtering: .feed)
             } else {
                 ScrollView {
                     SignInPrompt(icon: "play.rectangle.on.rectangle", title: "Don't miss new videos", text: "Sign in to see the latest from the channels you subscribe to.")
