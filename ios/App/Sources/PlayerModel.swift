@@ -61,6 +61,11 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var sleepAtEnd = false
     /// videos opened before this one, for Previous
     private var back: [Video] = []
+    /// the videos queued after this one (the video menu's "Play next in queue" and "Add to
+    /// queue"), played before Autoplay's related video
+    @Published private(set) var queue = PlayerQueue()
+    /// "Play as audio": the video opening now starts in audio only
+    private var audioRequested = false
 
     // ---- SponsorBlock (Android `PlayerManager` checkSegments) ----
     /// the video's segments that aren't turned off or too short
@@ -172,22 +177,73 @@ final class PlayerModel: ObservableObject {
         if history == nil { history = HistoryReporter(account: account) }
     }
 
-    /// Opens a video on the full watch page and starts it.
+    /// Opens a video on the full watch page and starts it. Another video than the one
+    /// playing starts over without the queue (Android `play` without a queue).
     func open(_ v: Video) {
+        if v.id != video?.id { queue.clear() }
         open(v, remember: true)
+    }
+
+    /// "Play as audio" (Android: `playVideo`, then `setAudioOnly(true)`): opens the video
+    /// with the player in audio only, the thumbnail where the picture was.
+    func open(_ v: Video, audioOnly: Bool) {
+        guard audioOnly else { return open(v) }
+        if v.id == video?.id {
+            // playing already: switch it, or have it start so while it still loads
+            audioRequested = true
+            if player.currentItem != nil { setAudioOnly(true) }
+            withAnimation(.spring(duration: 0.3)) { expanded = true }
+            return
+        }
+        queue.clear()
+        open(v, remember: true, audio: true)
     }
 
     /// Plays a downloaded file (Downloads): no playback lookup, so it plays offline. The
     /// watch page's details, related videos and comments still load when there is a
     /// network, and stay empty when there is none.
     func open(_ v: Video, localFile: URL) {
+        queue.clear()
         open(v, remember: true, localFile: localFile)
     }
 
-    private func open(_ v: Video, remember: Bool, localFile: URL? = nil) {
+    // ---- the queue (Android `addToQueue`) ----
+
+    /// "Play next in queue": plays right after the video playing (or now, when none is).
+    func playNext(_ v: Video) {
+        guard video != nil else { return open(v) }
+        queue.playNext(v)
+    }
+
+    /// "Add to queue": plays after the videos queued already (or now, when none is).
+    func addToQueue(_ v: Video) {
+        guard video != nil else { return open(v) }
+        queue.add(v)
+    }
+
+    /// The video menu's player items (`.environment(\.videoMenuActions, model.menuActions)`):
+    /// the queue's while something plays, as on Android, and "Play as audio" always.
+    var menuActions: VideoMenuActions {
+        var a = VideoMenuActions()
+        if video != nil {
+            a.playNext = { [weak self] v in
+                self?.playNext(v)
+                Toast.show("Playing next")
+            }
+            a.addToQueue = { [weak self] v in
+                self?.addToQueue(v)
+                Toast.show("Added to queue")
+            }
+        }
+        a.playAsAudio = { [weak self] v in self?.open(v, audioOnly: true) }
+        return a
+    }
+
+    private func open(_ v: Video, remember: Bool, localFile: URL? = nil, audio: Bool = false) {
         withAnimation(.spring(duration: 0.3)) { expanded = true }
         // the same video again: keep playing it, unless its file is asked for
         guard v.id != video?.id || localFile != nil else { return }
+        audioRequested = audio
         savePosition()
         history?.finish(at: player.currentItem == nil ? nil : player.currentTime().seconds)
         // Android: the loop switch carries on from video to video; a new session starts
@@ -236,7 +292,7 @@ final class PlayerModel: ObservableObject {
                     let p = try await Core.playback(v.id)
                     guard !Task.isCancelled, video?.id == v.id else { return }
                     hls = p.hls_url
-                    audioOnly = PlayerPrefs.audioOnlyByDefault && !p.is_live
+                    audioOnly = (audioRequested || PlayerPrefs.audioOnlyByDefault) && !p.is_live
                     // the audio track is chosen before playing, so a dub never starts
                     guard let item = await makeItem(p.hls_url), !Task.isCancelled, video?.id == v.id else { return }
                     captions = p.captions
@@ -290,11 +346,16 @@ final class PlayerModel: ObservableObject {
 
     // ---- the custom controls' actions ----
 
-    /// Next: the first related video (Android's up next).
-    var hasNext: Bool { watch?.related.first != nil }
+    /// Next: the queue's next video, else the first related video (Android's up next).
+    var hasNext: Bool { !queue.isEmpty || watch?.related.first != nil }
     var hasPrevious: Bool { !back.isEmpty || position > 3 }
 
     func next() {
+        if let v = queue.pop() {
+            // the video playing was queued again: from the start
+            guard v.id != video?.id else { seek(to: 0); player.play(); return }
+            return open(v, remember: true)
+        }
         guard let v = watch?.related.first else { return }
         open(v)
     }
@@ -312,7 +373,7 @@ final class PlayerModel: ObservableObject {
     func retry() {
         guard let v = video else { return }
         video = nil
-        open(v, remember: false)
+        open(v, remember: false, audio: audioRequested)
     }
 
     private func didEnd() {
@@ -329,7 +390,8 @@ final class PlayerModel: ObservableObject {
             setSleepTimer(minutes: 0)
             return
         }
-        if autoplay, hasNext { next() }
+        // the queue goes straight on (Android); then Autoplay's related video
+        if !queue.isEmpty || autoplay, hasNext { next() }
     }
 
     // ---- SponsorBlock ----
@@ -761,6 +823,7 @@ final class PlayerModel: ObservableObject {
         switching?.cancel()
         history?.finish(at: player.currentItem == nil ? nil : player.currentTime().seconds)
         back = []
+        queue.clear()
         if fullscreen { setFullscreen(false) }
         player.pause()
         player.replaceCurrentItem(with: nil)
