@@ -71,7 +71,8 @@ final class PlayerModel: ObservableObject {
     private var captionObserver: Any?
     private var cues = CueTimeline()
     private var captionTask: Task<Void, Never>?
-    /// captions were turned on: the next video starts with them too, as on YouTube
+    /// captions were turned on: the next video starts with them too, as on YouTube (with
+    /// Settings > Captions > "Captions on by default" every video does)
     private var captionsWanted = false
     private var audibleGroup: AVMediaSelectionGroup?
     private var loading: Task<Void, Never>?
@@ -204,7 +205,7 @@ final class PlayerModel: ObservableObject {
                     storyboard = p.storyboard
                     player.replaceCurrentItem(with: item)
                     player.play()
-                    if captionsWanted, let c = CaptionTrack.preferred(in: captions) { setCaption(c) }
+                    if captionsWanted || CaptionPrefs.onByDefault, let c = CaptionTrack.preferred(in: captions) { setCaption(c) }
                     Task { await loadOptions(item) }
                 } catch {
                     if video?.id == v.id {
