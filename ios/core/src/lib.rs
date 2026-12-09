@@ -963,6 +963,32 @@ pub extern "C" fn st_playlist_remove(access_token: *const c_char, playlist_id: *
     }))
 }
 
+/// Adds (`add` non-zero) a video to one of the account's playlists, "WL" too: `{"ok": null}`.
+/// Taking videos out is `st_playlist_remove`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_playlist_add(access_token: *const c_char, playlist_id: *const c_char, video_id: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(playlist_id).and_then(|p| arg(video_id).and_then(|id| account::add_to_playlist(&a, &p, &id)))))
+}
+
+/// The account's playlists for "Save video to...", each with whether it holds the video:
+/// `{"ok": [{"id", "title", "contains"}]}` (empty when YouTube sends none).
+#[unsafe(no_mangle)]
+pub extern "C" fn st_save_options(access_token: *const c_char, video_id: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(video_id).and_then(|id| account::save_options(&a, &id))))
+}
+
+/// Saves a video to Watch later, or takes it out when it is there: `{"ok": true}` when saved.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_watch_later(access_token: *const c_char, video_id: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(video_id).and_then(|id| account::toggle_watch_later(&a, &id))))
+}
+
+/// A new private playlist with a video in it: `{"ok": "<playlist id>"}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_playlist_create(access_token: *const c_char, title: *const c_char, video_id: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(title).and_then(|t| arg(video_id).and_then(|id| account::create_playlist(&a, &t, &id)))))
+}
+
 /// Starts reporting a playback to the account's watch history: `{"ok": Tracker}`, kept
 /// by the app for `st_track_report`.
 #[unsafe(no_mangle)]

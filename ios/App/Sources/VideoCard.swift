@@ -9,7 +9,9 @@ struct VideoCard: View {
     var removal: CardRemoval?
     @AppStorage(FeedPrefs.hideChannelAvatars) private var hideAvatars = false
     @AppStorage(FeedPrefs.hideViewCounts) private var hideViews = false
-    @AppStorage(FeedPrefs.blockedChannels) private var blocked = ""
+    @EnvironmentObject private var account: Account
+    @State private var saving = false
+    @State private var downloading = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -37,14 +39,7 @@ struct VideoCard: View {
                 .padding(.top, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Menu {
-                    if let removal {
-                        Button(role: .destructive) { removal.action(video) } label: { Label(removal.label, systemImage: removal.icon) }
-                    }
-                    ShareLink(item: URL(string: "https://youtu.be/\(video.id)")!) { Label("Share", systemImage: "arrowshape.turn.up.right") }
-                    if !video.channel.isEmpty {
-                        // Android's "Don't recommend channel": its videos leave the feeds
-                        Button { block() } label: { Label("Don't recommend channel", systemImage: "nosign") }
-                    }
+                    VideoMenuItems(video: video, removal: removal, saveToPlaylist: { saving = true }, download: { downloading = true })
                 } label: {
                     Image(systemName: "ellipsis")
                         .rotationEffect(.degrees(90))
@@ -59,14 +54,8 @@ struct VideoCard: View {
         .padding(.bottom, 20)
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-    }
-
-    private func block() {
-        var list: [BlockedChannel] = FeedPrefs.decode(blocked)
-        let channel = BlockedChannel(id: video.channel_id, name: video.channel)
-        guard !list.contains(where: { $0.matches(video) }) else { return }
-        list.append(channel)
-        blocked = FeedPrefs.encode(list)
+        .sheet(isPresented: $saving) { SaveToPlaylistSheet(video: video).environmentObject(account) }
+        .sheet(isPresented: $downloading) { DownloadSheet(video: video) }
     }
 }
 

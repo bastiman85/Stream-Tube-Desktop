@@ -544,6 +544,8 @@ struct DownloadSheet: View {
             channel: info.channel.isEmpty ? video.channel : info.channel,
             thumbnail: video.thumbnail.isEmpty ? info.thumbnail : video.thumbnail,
             seconds: Int(info.seconds), height: height, audioOnly: audioOnly)
+        // Android's "Download started" toast
+        Toast.show(DownloadPrefs.onlyOnWifi && !store.unmetered ? "Download waits for Wi-Fi" : "Download started")
         dismiss()
     }
 }
