@@ -268,19 +268,36 @@ private struct HistoryTile: View {
     }
 }
 
-/// The account's whole watch history, more as you scroll.
+/// The account's whole watch history, more as you scroll; ⋮ removes a video from it.
 struct HistoryView: View {
     @EnvironmentObject private var account: Account
-    @StateObject private var list = SignedInList()
+    @StateObject private var list = SignedInList(next: Core.historyMore)
+    @State private var toast: String?
 
     var body: some View {
         VStack(spacing: 0) {
             BackTopBar(title: "History")
-            VideoFeed(list: list, empty: "Videos you watch will show up here.")
+            VideoFeed(list: list, empty: "Videos you watch will show up here.",
+                      removal: CardRemoval(label: "Remove from watch history", icon: "trash", action: remove))
         }
         .background(Theme.bg)
         .toolbar(.hidden, for: .navigationBar)
+        .toast($toast)
         .task { await list.load(account) { try await Core.history($0) } }
+    }
+
+    /// Takes the video out of the list at once, and puts it back if YouTube says no.
+    private func remove(_ video: Video) {
+        guard let at = list.take(video) else { return }
+        Task {
+            do {
+                try await Core.removeFromHistory(try await account.token(), id: video.id)
+                withAnimation { toast = "Removed from watch history" }
+            } catch {
+                list.put(video, at: at)
+                withAnimation { toast = "Couldn't remove it from watch history: \(error.localizedDescription)" }
+            }
+        }
     }
 }
 
@@ -336,10 +353,11 @@ struct PlaylistThumb: View {
     }
 }
 
-/// `BackTopBar`: back arrow, title and subtitle.
-struct BackTopBar: View {
+/// `BackTopBar`: back arrow, title and subtitle, and the page's own buttons on the right.
+struct BackTopBar<Trailing: View>: View {
     let title: String
     var subtitle: String?
+    @ViewBuilder var trailing: () -> Trailing
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -352,35 +370,120 @@ struct BackTopBar: View {
                 if let subtitle, !subtitle.isEmpty { Text(subtitle).font(.bodySmall).foregroundStyle(Theme.text2).lineLimit(1) }
             }
             Spacer()
+            trailing()
         }
         .padding(.horizontal, 4)
         .frame(height: 56)
     }
 }
 
-/// A playlist's videos as the account sees it (Watch later and Liked videos too).
+extension BackTopBar where Trailing == EmptyView {
+    init(title: String, subtitle: String? = nil) { self.init(title: title, subtitle: subtitle) { EmptyView() } }
+}
+
+/// A playlist's videos as the account sees it (Watch later and Liked videos too). Watch
+/// later's ⋮ has YouTube's "Remove watched videos".
 struct PlaylistView: View {
     let playlist: Playlist
     @EnvironmentObject private var account: Account
     @StateObject private var list = SignedInList()
     @State private var page: PlaylistPage?
+    /// the size after "Remove watched videos" (YouTube's count is from before)
+    @State private var count: String?
+    @State private var watched: [Video] = []
+    @State private var confirmWatched = false
+    @State private var busy = false
+    @State private var toast: String?
+
+    private var title: String { page?.title.isEmpty == false ? page!.title : playlist.title }
 
     var body: some View {
         VStack(spacing: 0) {
-            BackTopBar(title: page?.title.isEmpty == false ? page!.title : playlist.title,
-                       subtitle: [page?.owner ?? "", page?.count ?? playlist.count].filter { !$0.isEmpty }.joined(separator: " • "))
+            BackTopBar(title: title,
+                       subtitle: [page?.owner ?? "", count ?? page?.count ?? playlist.count].filter { !$0.isEmpty }.joined(separator: " • ")) {
+                if playlist.id == "WL" {
+                    Menu {
+                        Button { Task { await findWatched() } } label: { Label("Remove watched videos", systemImage: "eye.slash") }
+                    } label: {
+                        Group {
+                            if busy {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "ellipsis").rotationEffect(.degrees(90)).font(.system(size: 18))
+                            }
+                        }
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 48, height: 48)
+                    }
+                    .disabled(busy || list.videos == nil)
+                    .accessibilityIdentifier("playlistMenu")
+                }
+            }
             VideoFeed(list: list, empty: "This playlist has no videos.")
         }
         .background(Theme.bg)
         .toolbar(.hidden, for: .navigationBar)
+        .toast($toast)
+        .confirmationDialog(watched.count == 1 ? "Remove 1 watched video?" : "Remove \(watched.count) watched videos?",
+                            isPresented: $confirmWatched, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { removeWatched() }
+        } message: {
+            Text("They'll be removed from \(title) on your YouTube account.")
+        }
         .task {
             await list.load(account) { token in
                 let p = try await Core.playlist(token, id: playlist.id)
                 page = p
+                count = nil
                 return Feed(videos: p.videos, continuation: p.continuation)
             }
         }
     }
+}
+
+extension PlaylistView {
+    /// Like YouTube's "Remove watched videos": loads the whole list (not only the pages
+    /// shown), then asks about the videos the account has watched (a red bar or "Watched").
+    fileprivate func findWatched() async {
+        busy = true
+        defer { busy = false }
+        guard await list.loadAll() else {
+            withAnimation { toast = "Couldn't load all of \(title)" }
+            return
+        }
+        watched = (list.videos ?? []).filter { ($0.progress ?? 0) > 0 }
+        if watched.isEmpty {
+            withAnimation { toast = "No watched videos in \(title)" }
+        } else {
+            confirmWatched = true
+        }
+    }
+
+    /// Takes them out of the list at once, and puts them back if YouTube says no.
+    fileprivate func removeWatched() {
+        let ids = watched.map(\.id)
+        guard !ids.isEmpty, let before = list.videos else { return }
+        let gone = Set(ids)
+        let countBefore = count
+        withAnimation { list.videos = before.filter { !gone.contains($0.id) } }
+        count = Self.videos(list.videos?.count ?? 0)
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await Core.removeFromPlaylist(try await account.token(), playlist: playlist.id, ids: ids)
+                withAnimation { toast = ids.count == 1 ? "Removed 1 watched video" : "Removed \(ids.count) watched videos" }
+            } catch {
+                withAnimation { list.videos = before }
+                count = countBefore
+                withAnimation { toast = "Couldn't remove the watched videos: \(error.localizedDescription)" }
+                // past 50 the removal goes in several requests: some may have gone through
+                if ids.count > 50 { await list.reload() }
+            }
+        }
+    }
+
+    private static func videos(_ n: Int) -> String { n == 1 ? "1 video" : "\(n) videos" }
 }
 
 /// A signed-in list of videos that loads more as it nears its end.
@@ -391,7 +494,13 @@ final class SignedInList: ObservableObject {
     private var continuation: String?
     private var loadingMore = false
     private var first: ((String) async throws -> Feed)?
+    /// loads the page after a continuation (the history keeps its videos removable)
+    private let next: (String, String) async throws -> Feed
     private weak var account: Account?
+
+    init(next: @escaping (String, String) async throws -> Feed = { try await Core.more($0, continuation: $1) }) {
+        self.next = next
+    }
 
     func load(_ account: Account, force: Bool = false, _ first: @escaping (String) async throws -> Feed) async {
         self.account = account
@@ -424,11 +533,44 @@ final class SignedInList: ObservableObject {
         loadingMore = true
         Task {
             defer { loadingMore = false }
-            guard let feed = try? await Core.more(try await account.token(), continuation: continuation) else { return }
-            let known = Set(videos.map(\.id))
-            self.videos = (self.videos ?? []) + feed.videos.filter { !known.contains($0.id) }
-            self.continuation = feed.continuation
+            guard let feed = try? await next(try await account.token(), continuation) else { return }
+            append(feed)
         }
+    }
+
+    private func append(_ feed: Feed) {
+        let known = Set((videos ?? []).map(\.id))
+        videos = (videos ?? []) + feed.videos.filter { !known.contains($0.id) }
+        continuation = feed.continuation
+    }
+
+    /// Loads every page that's left; false when one didn't load.
+    func loadAll() async -> Bool {
+        guard let account, videos != nil else { return false }
+        while loadingMore { try? await Task.sleep(for: .milliseconds(100)) }
+        loadingMore = true
+        defer { loadingMore = false }
+        // a continuation that comes back again would never end
+        var seen = Set<String>()
+        while let token = continuation, seen.insert(token).inserted {
+            guard let feed = try? await next(try await account.token(), token) else { return false }
+            append(feed)
+        }
+        return true
+    }
+
+    /// Takes a video out of the list; where it was, to put it back.
+    func take(_ video: Video) -> Int? {
+        guard let i = videos?.firstIndex(where: { $0.id == video.id }) else { return nil }
+        _ = withAnimation { videos?.remove(at: i) }
+        return i
+    }
+
+    /// Puts a video `take` took back where it was.
+    func put(_ video: Video, at i: Int) {
+        guard var list = videos, !list.contains(where: { $0.id == video.id }) else { return }
+        list.insert(video, at: min(i, list.count))
+        withAnimation { videos = list }
     }
 }
 
@@ -438,6 +580,8 @@ struct VideoFeed: View {
     let empty: String
     /// the Feed & content filters (Home and Subscriptions; not history or playlists)
     var filtering = Filtering.off
+    /// the list's own "remove" item in each card's ⋮
+    var removal: CardRemoval?
     @EnvironmentObject private var model: PlayerModel
 
     var body: some View {
@@ -446,7 +590,7 @@ struct VideoFeed: View {
                 if videos.isEmpty {
                     ContentUnavailableView(empty, systemImage: "play.rectangle")
                 } else {
-                    VideoGrid(videos: videos, filtering: filtering) { list.more(after: $0) }
+                    VideoGrid(videos: videos, filtering: filtering, onAppear: { list.more(after: $0) }, removal: removal)
                 }
             } else if let error = list.error {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
@@ -457,4 +601,36 @@ struct VideoFeed: View {
         .refreshable { await list.reload() }
         .underSideBar()
     }
+}
+
+/// A short message at the bottom of a page that goes away by itself (the Shorts tab's look).
+private struct ToastModifier: ViewModifier {
+    @Binding var message: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let message {
+                    Text(message)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.chipSelectedText)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(Theme.chipSelected, in: Capsule())
+                        .padding(.horizontal, 24).padding(.bottom, 24)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("toast")
+                }
+            }
+            .task(id: message) {
+                guard message != nil else { return }
+                try? await Task.sleep(for: .seconds(3))
+                withAnimation { message = nil }
+            }
+    }
+}
+
+private extension View {
+    func toast(_ message: Binding<String?>) -> some View { modifier(ToastModifier(message: message)) }
 }

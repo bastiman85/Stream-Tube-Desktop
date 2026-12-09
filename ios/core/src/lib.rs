@@ -42,6 +42,9 @@ pub struct Video {
     pub published: String,
     pub thumbnail: String,
     pub is_live: bool,
+    /// How much of it the account has watched, 0 to 100 (YouTube's red bar under the
+    /// thumbnail; 100 also for its "Watched" label). 0 when not watched or not known.
+    pub progress: u8,
 }
 
 /// The watch page around the player (the desktop app's `innertube::watch_next`).
@@ -228,7 +231,24 @@ fn from_video_renderer(r: &Value) -> Option<Video> {
         published: text(r.get("publishedTimeText")),
         thumbnail: best_thumb(r.get("thumbnail")),
         is_live: badges.contains("BADGE_STYLE_TYPE_LIVE_NOW"),
+        progress: progress(r),
     })
+}
+
+/// How much of a card's video the account has watched, from its thumbnail overlays:
+/// the resume bar (`percentDurationWatched`, or `startPercent` on newer cards), or 100
+/// for the "Watched" status label; 0 when it has neither.
+fn progress(card: &Value) -> u8 {
+    let percent = find(card, "thumbnailOverlayResumePlaybackRenderer")
+        .and_then(|o| o.get("percentDurationWatched"))
+        .or_else(|| find(card, "thumbnailOverlayProgressBarViewModel").and_then(|o| o.get("startPercent")))
+        .and_then(|p| p.as_f64().or_else(|| p.as_str()?.parse().ok()))
+        .filter(|p| p.is_finite());
+    match percent {
+        Some(p) => p.clamp(0.0, 100.0).round() as u8,
+        None if find(card, "thumbnailOverlayPlaybackStatusRenderer").is_some() => 100,
+        None => 0,
+    }
 }
 
 /// Modern `lockupViewModel` cards (related videos, home): the desktop app's `parse_lockup`, videos only.
@@ -295,6 +315,7 @@ fn from_lockup(l: &Value) -> Option<Video> {
     if v.published.is_empty() {
         v.published = others.pop().unwrap_or_default();
     }
+    v.progress = progress(l);
     Some(v)
 }
 
@@ -913,6 +934,33 @@ pub extern "C" fn st_rate(access_token: *const c_char, video_id: *const c_char, 
 #[unsafe(no_mangle)]
 pub extern "C" fn st_history(access_token: *const c_char) -> *mut c_char {
     respond(arg(access_token).and_then(|t| account::history(&t)))
+}
+
+/// The next page of the watch history (keeps its videos removable): `{"ok": Feed}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_history_continue(access_token: *const c_char, token: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(token).and_then(|t| account::history_continue(&a, &t))))
+}
+
+/// Removes a video from the account's watch history: `{"ok": null}`. The video must be
+/// on a history page loaded since the app started (its removal token comes from there).
+#[unsafe(no_mangle)]
+pub extern "C" fn st_history_remove(access_token: *const c_char, video_id: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| arg(video_id).and_then(|id| account::remove_from_history(&a, &id))))
+}
+
+/// Removes videos from one of the account's playlists (also "WL"): `video_ids` is a JSON
+/// array of ids. `{"ok": null}`.
+#[unsafe(no_mangle)]
+pub extern "C" fn st_playlist_remove(access_token: *const c_char, playlist_id: *const c_char, video_ids: *const c_char) -> *mut c_char {
+    respond(arg(access_token).and_then(|a| {
+        arg(playlist_id).and_then(|pl| {
+            arg(video_ids).and_then(|ids| {
+                let ids: Vec<String> = serde_json::from_str(&ids)?;
+                account::remove_from_playlist(&a, &pl, &ids)
+            })
+        })
+    }))
 }
 
 /// Starts reporting a playback to the account's watch history: `{"ok": Tracker}`, kept

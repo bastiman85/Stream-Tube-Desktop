@@ -12,6 +12,9 @@ struct Video: Decodable, Identifiable, Hashable {
     let published: String
     let thumbnail: String
     let is_live: Bool
+    /// how much of it the account has watched, 0 to 100 (YouTube's red bar; 100 also
+    /// for its "Watched" label); nil when the core didn't say
+    var progress: Int? = nil
 
     /// The card's meta line, `channel • 1.2M views • 3 days ago` (Android `util/Format.kt`).
     var meta: String { [channel, views, published].filter { !$0.isEmpty }.joined(separator: " • ") }
@@ -425,6 +428,29 @@ enum Core {
     static func more(_ token: String, continuation: String) async throws -> Feed {
         try await Task.detached(priority: .userInitiated) {
             try decode(token.withCString { t in continuation.withCString { st_continue(t, $0) } })
+        }.value
+    }
+
+    /// The next page of the watch history (its videos stay removable).
+    static func historyMore(_ token: String, continuation: String) async throws -> Feed {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(token.withCString { t in continuation.withCString { st_history_continue(t, $0) } })
+        }.value
+    }
+
+    /// Removes a video from the account's watch history (it must be on a history page
+    /// loaded since launch).
+    static func removeFromHistory(_ token: String, id: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try checkEmpty(token.withCString { t in id.withCString { st_history_remove(t, $0) } })
+        }.value
+    }
+
+    /// Removes videos from one of the account's playlists ("WL" for Watch later).
+    static func removeFromPlaylist(_ token: String, playlist: String, ids: [String]) async throws {
+        let json = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+        try await Task.detached(priority: .userInitiated) {
+            try checkEmpty(token.withCString { t in playlist.withCString { p in json.withCString { st_playlist_remove(t, p, $0) } } })
         }.value
     }
 

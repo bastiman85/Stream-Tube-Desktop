@@ -53,6 +53,13 @@ char *st_playlist(const char *access_token, const char *playlist_id);
 // kind: "like", "dislike" or "removelike"
 char *st_rate(const char *access_token, const char *video_id, const char *kind);
 char *st_history(const char *access_token);
+// The history's later pages: like st_continue, and its videos stay removable.
+char *st_history_continue(const char *access_token, const char *token);
+// Removes a video from the account's watch history; it must be on a history page loaded
+// since launch (st_history / st_history_continue keep each video's removal token).
+char *st_history_remove(const char *access_token, const char *video_id);
+// Removes videos (video_ids: JSON array of ids) from one of the account's playlists, "WL" too.
+char *st_playlist_remove(const char *access_token, const char *playlist_id, const char *video_ids);
 
 // Watch history reporting: start gives a tracker (JSON) to pass to each report;
 // report is {"cmt", "st", "playing", "rt", "last"}.

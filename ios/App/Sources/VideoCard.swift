@@ -5,6 +5,8 @@ import SwiftUI
 struct VideoCard: View {
     let video: Video
     var onTap: () -> Void
+    /// a list's own "remove" item at the top of ⋮ (History: "Remove from watch history")
+    var removal: CardRemoval?
     @AppStorage(FeedPrefs.hideChannelAvatars) private var hideAvatars = false
     @AppStorage(FeedPrefs.hideViewCounts) private var hideViews = false
     @AppStorage(FeedPrefs.blockedChannels) private var blocked = ""
@@ -35,6 +37,9 @@ struct VideoCard: View {
                 .padding(.top, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Menu {
+                    if let removal {
+                        Button(role: .destructive) { removal.action(video) } label: { Label(removal.label, systemImage: removal.icon) }
+                    }
                     ShareLink(item: URL(string: "https://youtu.be/\(video.id)")!) { Label("Share", systemImage: "arrowshape.turn.up.right") }
                     if !video.channel.isEmpty {
                         // Android's "Don't recommend channel": its videos leave the feeds
@@ -65,6 +70,13 @@ struct VideoCard: View {
     }
 }
 
+/// An item a list adds to its cards' ⋮ menu that takes the video out of the list.
+struct CardRemoval {
+    let label: String
+    let icon: String
+    let action: (Video) -> Void
+}
+
 struct Thumbnail: View {
     let video: Video
     var corner: CGFloat = 12
@@ -75,8 +87,20 @@ struct Thumbnail: View {
             .overlay {
                 AsyncImage(url: URL(string: video.thumbnail)) { $0.resizable().scaledToFill() } placeholder: { Theme.skeleton }
             }
-            .clipShape(RoundedRectangle(cornerRadius: corner))
             .overlay(alignment: .bottomTrailing) { DurationBadge(video: video).padding(6) }
+            // YouTube's red bar along the bottom: how much the account has watched
+            .overlay(alignment: .bottom) {
+                if let p = video.progress, p > 0 {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(.white.opacity(0.4))
+                            Rectangle().fill(Theme.accent).frame(width: g.size.width * CGFloat(min(p, 100)) / 100)
+                        }
+                    }
+                    .frame(height: 4)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: corner))
     }
 }
 
@@ -109,6 +133,8 @@ struct VideoGrid: View {
     var filtering = Filtering.off
     /// a card came on screen (to load more near the end)
     var onAppear: (Video) -> Void = { _ in }
+    /// the list's own "remove" item in each card's ⋮
+    var removal: CardRemoval?
     @EnvironmentObject private var model: PlayerModel
     @AppStorage(FeedPrefs.hideShorts) private var hideShorts = false
     @AppStorage(FeedPrefs.hideLive) private var hideLive = false
@@ -133,7 +159,7 @@ struct VideoGrid: View {
         let shown = shown
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)], spacing: 0) {
             ForEach(shown) { v in
-                VideoCard(video: v) { model.open(v) }
+                VideoCard(video: v, onTap: { model.open(v) }, removal: removal)
                     // the last card shown stands for the hidden ones after it (loading more)
                     .onAppear { onAppear(v == shown.last ? videos.last ?? v : v) }
             }

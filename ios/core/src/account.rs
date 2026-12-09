@@ -214,7 +214,108 @@ pub fn subscriptions(access_token: &str) -> Result<Feed> {
 
 /// The account's watch history, most recent first.
 pub fn history(access_token: &str) -> Result<Feed> {
-    Ok(with_avatars(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEhistory" }))?)))
+    let r = tv_call(access_token, "browse", json!({ "browseId": "FEhistory" }))?;
+    keep_removal_tokens(&r);
+    Ok(with_avatars(feed(&r)))
+}
+
+/// The next page of the watch history (`browse_continue`, keeping its removal tokens).
+pub fn history_continue(access_token: &str, token: &str) -> Result<Feed> {
+    let r = tv_call(access_token, "browse", json!({ "continuation": token }))?;
+    keep_removal_tokens(&r);
+    Ok(with_avatars(feed(&r)))
+}
+
+/// Each history video's "Remove from watch history" feedback token, by video id, from
+/// the history pages loaded so far (the desktop app's `auth::removal_tokens`).
+fn removal_tokens() -> &'static parking_lot::Mutex<std::collections::HashMap<String, String>> {
+    static TOKENS: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new();
+    TOKENS.get_or_init(Default::default)
+}
+
+fn keep_removal_tokens(r: &Value) {
+    let found = history_removal_tokens(r);
+    if !found.is_empty() {
+        removal_tokens().lock().extend(found);
+    }
+}
+
+/// (video id, removal token) for every tile of a watch history response. A tile's menu
+/// item for it is a feedback item that hides the tile (`hideEnclosingContainer`), or has
+/// the delete icon; its label is in the account's language ("Ta bort från
+/// visningshistoriken"), so it is only a last resort. Only for history responses: in
+/// other feeds a hiding item is "Not interested".
+fn history_removal_tokens(r: &Value) -> Vec<(String, String)> {
+    fn token(tile: &Value) -> Option<String> {
+        let mut items = Vec::new();
+        find_all(tile, "menuServiceItemRenderer", &mut items);
+        items.into_iter().find_map(|item| {
+            let feedback = find(item, "feedbackEndpoint")?;
+            let token = feedback.get("feedbackToken")?.as_str()?;
+            let hides = feedback.pointer("/uiActions/hideEnclosingContainer").and_then(Value::as_bool) == Some(true);
+            let icon = find(item, "iconType").and_then(Value::as_str);
+            let label = text(item.get("text")).to_lowercase();
+            (hides || matches!(icon, Some("DELETE" | "REMOVE_FROM_HISTORY")) || label.contains("history") || label.contains("remove"))
+                .then(|| token.to_string())
+        })
+    }
+    let mut tiles = Vec::new();
+    find_all(r, "tileRenderer", &mut tiles);
+    tiles
+        .into_iter()
+        .filter_map(|t| {
+            let id = t
+                .pointer("/onSelectCommand/watchEndpoint/videoId")
+                .or_else(|| t.get("contentId"))
+                .and_then(Value::as_str)?;
+            Some((id.to_string(), token(t)?))
+        })
+        .collect()
+}
+
+/// Removes a video from the account's watch history, with the token its history tile
+/// came with. A video not on a page loaded since launch: the first page is read again.
+pub fn remove_from_history(access_token: &str, video_id: &str) -> Result<()> {
+    let known = || removal_tokens().lock().get(video_id).cloned();
+    let token = match known() {
+        Some(t) => t,
+        None => {
+            history(access_token)?;
+            known().ok_or_else(|| anyhow!("Reload your history and try again"))?
+        }
+    };
+    let r = tv_call(access_token, "feedback", json!({ "feedbackTokens": [token] }))?;
+    feedback_processed(&r)?;
+    removal_tokens().lock().remove(video_id);
+    Ok(())
+}
+
+fn feedback_processed(r: &Value) -> Result<()> {
+    if r.pointer("/feedbackResponses/0/isProcessed").and_then(Value::as_bool) == Some(false) {
+        return Err(anyhow!("YouTube didn't remove the video"));
+    }
+    Ok(())
+}
+
+/// Removes videos from one of the account's playlists (Watch later is "WL"), by video
+/// id, 50 to a request, as the desktop app's `remove_many_from_playlist`.
+pub fn remove_from_playlist(access_token: &str, playlist_id: &str, video_ids: &[String]) -> Result<()> {
+    for chunk in video_ids.chunks(50) {
+        let r = tv_call(access_token, "browse/edit_playlist", json!({ "playlistId": playlist_id, "actions": removal_actions(chunk) }))?;
+        edit_succeeded(&r)?;
+    }
+    Ok(())
+}
+
+fn removal_actions(ids: &[String]) -> Vec<Value> {
+    ids.iter().map(|id| json!({ "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": id })).collect()
+}
+
+fn edit_succeeded(r: &Value) -> Result<()> {
+    match r.get("status").and_then(Value::as_str) {
+        Some(s) if s != "STATUS_SUCCEEDED" => Err(anyhow!("YouTube didn't change the playlist ({s})")),
+        _ => Ok(()),
+    }
 }
 
 /// The next page of a signed-in feed or playlist.
@@ -431,6 +532,7 @@ pub(crate) fn from_tile(t: &Value) -> Option<Video> {
         published,
         thumbnail,
         is_live,
+        progress: crate::progress(t),
     })
 }
 
@@ -535,5 +637,78 @@ mod tests {
         assert_eq!((page.title.as_str(), page.count.as_str(), page.owner.as_str()), ("Mine", "2 videos", "Ada"));
         assert_eq!(page.videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(page.videos[0].thumbnail, "https://i.ytimg.com/vi/a/hqdefault.jpg");
+    }
+
+    /// A history tile like the TV client's: its long-press menu holds feedback items.
+    fn history_tile(id: &str, items: Value) -> Value {
+        json!({ "tileRenderer": {
+            "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": id,
+            "onSelectCommand": { "watchEndpoint": { "videoId": id } },
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": id } } },
+            "onLongPressCommand": { "showMenuCommand": { "menu": { "menuRenderer": { "items": items } } } }
+        } })
+    }
+
+    fn menu_item(label: &str, endpoint: Value) -> Value {
+        json!({ "menuServiceItemRenderer": { "text": { "runs": [{ "text": label }] }, "serviceEndpoint": endpoint } })
+    }
+
+    #[test]
+    fn finds_the_history_removal_token_in_any_language() {
+        let save = menu_item("Spara i Titta senare", json!({ "playlistEditEndpoint": { "playlistId": "WL" } }));
+        let hide = |t: &str| json!({ "feedbackEndpoint": { "feedbackToken": t, "uiActions": { "hideEnclosingContainer": true } } });
+        let r = json!({ "contents": [{ "gridRenderer": { "items": [
+            // Swedish label: only the hiding feedback item tells it apart
+            history_tile("sv", json!([save, menu_item("Ta bort från visningshistoriken", hide("tok-sv"))])),
+            // a feedback item that doesn't hide, but carries the delete icon
+            history_tile("icon", json!([{ "menuServiceItemRenderer": { "text": { "simpleText": "Entfernen" }, "icon": { "iconType": "DELETE" },
+                "serviceEndpoint": { "feedbackEndpoint": { "feedbackToken": "tok-icon" } } } }])),
+            // English label, as the desktop app first matched it
+            history_tile("en", json!([menu_item("Remove from watch history", json!({ "feedbackEndpoint": { "feedbackToken": "tok-en" } }))])),
+            // no feedback item at all: nothing to remove it with
+            history_tile("none", json!([save])),
+            // a feedback item that neither hides nor says so isn't taken
+            history_tile("other", json!([menu_item("Rapportera", json!({ "feedbackEndpoint": { "feedbackToken": "tok-report" } }))]))
+        ] } }] });
+        let found = history_removal_tokens(&r);
+        assert_eq!(
+            found,
+            [("sv", "tok-sv"), ("icon", "tok-icon"), ("en", "tok-en")].map(|(a, b)| (a.to_string(), b.to_string())).to_vec()
+        );
+        // the tiles still read as videos
+        assert_eq!(feed(&r).videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["sv", "icon", "en", "none", "other"]);
+    }
+
+    #[test]
+    fn reads_the_removal_answers() {
+        assert!(feedback_processed(&json!({ "feedbackResponses": [{ "isProcessed": true }] })).is_ok());
+        assert!(feedback_processed(&json!({})).is_ok(), "older answers say nothing");
+        assert!(feedback_processed(&json!({ "feedbackResponses": [{ "isProcessed": false }] })).is_err());
+        assert!(edit_succeeded(&json!({ "status": "STATUS_SUCCEEDED" })).is_ok());
+        assert!(edit_succeeded(&json!({})).is_ok());
+        assert!(edit_succeeded(&json!({ "status": "STATUS_FAILED" })).is_err());
+        let ids: Vec<String> = (0..120).map(|i| format!("v{i}")).collect();
+        let chunks: Vec<Vec<Value>> = ids.chunks(50).map(removal_actions).collect();
+        assert_eq!(chunks.iter().map(Vec::len).collect::<Vec<_>>(), [50, 50, 20]);
+        assert_eq!(chunks[2][19], json!({ "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": "v119" }));
+    }
+
+    #[test]
+    fn reads_how_much_of_a_tile_was_watched() {
+        let tile = |overlays: Value| json!({
+            "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": "w",
+            "header": { "tileHeaderRenderer": { "thumbnailOverlays": overlays } },
+            "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "W" } } }
+        });
+        let length = json!({ "thumbnailOverlayTimeStatusRenderer": { "text": { "simpleText": "9:59" } } });
+        let resume = |p: Value| json!({ "thumbnailOverlayResumePlaybackRenderer": { "percentDurationWatched": p } });
+        assert_eq!(from_tile(&tile(json!([length]))).unwrap().progress, 0);
+        assert_eq!(from_tile(&tile(json!([length, resume(json!(37))]))).unwrap().progress, 37);
+        assert_eq!(from_tile(&tile(json!([resume(json!(100))]))).unwrap().progress, 100);
+        assert_eq!(from_tile(&tile(json!([resume(json!(250))]))).unwrap().progress, 100);
+        let watched = json!({ "thumbnailOverlayPlaybackStatusRenderer": { "status": "PLAYBACK_STATUS_WATCHED", "texts": [{ "simpleText": "Visad" }] } });
+        assert_eq!(from_tile(&tile(json!([length, watched]))).unwrap().progress, 100);
+        // the length badge is still read
+        assert_eq!(from_tile(&tile(json!([length, resume(json!(37))]))).unwrap().length, "9:59");
     }
 }
