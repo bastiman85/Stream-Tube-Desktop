@@ -144,15 +144,16 @@ fn ping(access_token: &str, t: &Tracker, base: &str, rt: f64, fields: Vec<(&str,
     let url = stats_url(base, &all);
     let auth = format!("Bearer {access_token}");
     let referer = format!("https://www.youtube.com/watch?v={}", t.video_id);
-    let send = || {
-        agent()
+    let send = || -> Result<u16> {
+        Ok(agent()?
             .get(&url)
             .header("User-Agent", TV5_UA)
             .header("Authorization", &auth)
             .header("Referer", &referer)
             .header("Origin", "https://www.youtube.com")
-            .call()
-            .map(|r| r.status().as_u16())
+            .call()?
+            .status()
+            .as_u16())
     };
     // one retry on a server error, as the desktop app
     let status = match send() {

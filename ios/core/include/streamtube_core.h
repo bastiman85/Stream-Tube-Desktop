@@ -20,6 +20,11 @@ char *st_audio_tracks(const char *hls_url);
 // Content language (hl, e.g. "sv") and region (gl, e.g. "SE") of every later call.
 void st_set_locale(const char *hl, const char *gl);
 
+// IPv4 only and the proxy of every later call (Settings > Network), as JSON:
+// {"ipv4_only": bool, "proxy_type": "none" | "http" | "socks", "proxy_host": "...",
+// "proxy_port": 0-65535}. {"ok": null}, or an error for JSON that isn't that.
+char *st_set_network(const char *json);
+
 // A page of comments or replies: the watch page's comments_token, a page's
 // continuation or a comment's replies_token. With an access token (else NULL) as
 // the account: its reactions and the commands to react, reply and post.

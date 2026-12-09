@@ -130,7 +130,7 @@ pub fn audio_tracks(hls_url: &str) -> Result<Vec<AudioTrack>> {
 }
 
 fn get_text(url: &str) -> Result<String> {
-    let mut resp = agent().get(url).call()?;
+    let mut resp = agent()?.get(url).call()?;
     let status = resp.status().as_u16();
     if status >= 400 {
         return Err(anyhow!("HTTP {status}"));
