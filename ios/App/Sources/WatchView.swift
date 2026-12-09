@@ -198,6 +198,10 @@ struct WatchView: View {
                     .background(Theme.chipSelected, in: RoundedRectangle(cornerRadius: 18))
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                ChannelRouter.shared.open(id: w?.channel_id ?? video.channel_id, name: w?.channel ?? video.channel, avatar: w?.avatar ?? video.avatar)
+            }
 
             // action pills
             ScrollView(.horizontal) {

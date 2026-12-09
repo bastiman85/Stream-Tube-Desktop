@@ -53,6 +53,7 @@ struct RootView: View {
                     }
                 }
                 .frame(maxHeight: .infinity)
+                .channelPage(closeOn: tab)
                 // Settings > Shorts > "Full screen Shorts": neither under Shorts
                 if model.video != nil && !model.expanded && !shortsImmersive {
                     MiniPlayer().transition(.move(edge: .bottom).combined(with: .opacity))

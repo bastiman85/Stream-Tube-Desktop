@@ -287,6 +287,7 @@ private struct ShortPage: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                 }
+                .onTapGesture { ChannelRouter.shared.open(id: "", name: short.channel, avatar: short.avatar) }
                 Text(short.title.isEmpty ? video.title : short.title)
                     .font(.system(size: 14))
                     .foregroundStyle(.white)
