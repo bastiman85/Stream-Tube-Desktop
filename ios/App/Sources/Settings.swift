@@ -78,9 +78,19 @@ struct SettingsSheet: View {
                     .accessibilityIdentifier("settingsAccount")
                     Theme.divider.frame(height: 1).padding(.vertical, 4)
                     CategoryRow(icon: "paintpalette", title: "General", summary: "Content language and region") { GeneralSettings() }
+                    CategoryRow(icon: "eye", title: "Feed & content", summary: "Hide Shorts, live, watched videos, channels and keywords") { FeedSettings() }
+                    CategoryRow(icon: "play.circle", title: "Player", summary: "Quality, speed, autoplay and background play") { PlayerSettings() }
+                    CategoryRow(icon: "hand.draw", title: "Gestures", summary: "Double tap, hold for speed, swipe controls") { GestureSettings() }
+                    CategoryRow(icon: "captions.bubble", title: "Captions", summary: "Default language, size and background") { CaptionSettings() }
+                    CategoryRow(icon: "play.rectangle.on.rectangle", title: "Shorts", summary: "Auto-advance and how Shorts open") { ShortsSettings() }
                     CategoryRow(icon: "nosign", title: "SponsorBlock", summary: "Skip sponsors, intros, reminders and more") { SponsorBlockSettings() }
+                    CategoryRow(icon: "hand.thumbsdown", title: "Return YouTube Dislike", summary: "Show dislike counts") { DislikeSettings() }
+                    CategoryRow(icon: "textformat", title: "DeArrow", summary: "Better titles and thumbnails from the community") { DeArrowSettings() }
                     CategoryRow(icon: "arrow.down.circle", title: "Downloads", summary: "Quality, audio only and Wi-Fi only") { DownloadSettings() }
                     CategoryRow(icon: "hand.raised", title: "History & privacy", summary: "Watch history") { PrivacySettings() }
+                    CategoryRow(icon: "square.and.arrow.up", title: "Import & export", summary: "Backups of your settings and subscriptions") { BackupSettings() }
+                    CategoryRow(icon: "network", title: "Network", summary: "IPv4 only and proxy") { NetworkSettings() }
+                    CategoryRow(icon: "info.circle", title: "About", summary: "Version, libraries and reset") { AboutSettings() }
                 }
             }
             .background(Theme.bg)
