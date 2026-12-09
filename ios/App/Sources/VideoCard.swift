@@ -9,6 +9,7 @@ struct VideoCard: View {
     var removal: CardRemoval?
     @AppStorage(FeedPrefs.hideChannelAvatars) private var hideAvatars = false
     @AppStorage(FeedPrefs.hideViewCounts) private var hideViews = false
+    @AppStorage(Appearance.roundedThumbnailsKey) private var rounded = true
     @EnvironmentObject private var account: Account
     @State private var saving = false
     @State private var downloading = false
@@ -20,8 +21,9 @@ struct VideoCard: View {
 
     private func card(_ branding: Branding) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            // Settings > General > "Rounded thumbnails": off, they reach the screen edges
             Thumbnail(video: video, override: branding.thumbnail)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, rounded ? 12 : 0)
             HStack(alignment: .top, spacing: 6) {
                 if hideAvatars {
                     Color.clear.frame(width: 0, height: 0)
@@ -81,6 +83,7 @@ struct Thumbnail: View {
     var corner: CGFloat = 12
     /// another image to show instead (DeArrow's); the original if it fails to load
     var override: String?
+    @AppStorage(Appearance.roundedThumbnailsKey) private var rounded = true
 
     var body: some View {
         Color.clear
@@ -111,7 +114,7 @@ struct Thumbnail: View {
                     .frame(height: 4)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: corner))
+            .clipShape(RoundedRectangle(cornerRadius: rounded ? corner : 0))
     }
 
     private var original: some View {
@@ -141,7 +144,8 @@ struct DurationBadge: View {
 }
 
 /// Video cards in as many columns as fit (YouTube's tablet grid): one on a phone, two on
-/// the iPhone Duo's inner screen, two or three on an iPad.
+/// the iPhone Duo's inner screen, two or three on an iPad; or as many as Settings >
+/// General > "Grid columns" says.
 struct VideoGrid: View {
     let videos: [Video]
     /// the Feed & content filters it applies
@@ -158,6 +162,7 @@ struct VideoGrid: View {
     @AppStorage(WatchedVideos.key) private var watched = ""
     @AppStorage(FeedPrefs.blockedKeywords) private var keywords = ""
     @AppStorage(FeedPrefs.blockedChannels) private var channels = ""
+    @AppStorage(LayoutPrefs.gridColumns) private var columns = 0
 
     private var shown: [Video] {
         guard filtering != .off else { return videos }
@@ -172,7 +177,10 @@ struct VideoGrid: View {
 
     var body: some View {
         let shown = shown
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)], spacing: 0) {
+        let grid = columns > 0
+            ? Array(repeating: GridItem(.flexible(), spacing: 0, alignment: .top), count: columns)
+            : [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)]
+        LazyVGrid(columns: grid, spacing: 0) {
             ForEach(shown) { v in
                 VideoCard(video: v, onTap: { model.open(v) }, removal: removal)
                     // the last card shown stands for the hidden ones after it (loading more)

@@ -19,7 +19,11 @@ struct StreamTubeApp: App {
                 .environmentObject(model)
                 .environmentObject(account)
                 .tint(Theme.accent)
-                .onAppear { model.attach(account) }
+                .onAppear {
+                    model.attach(account)
+                    // Settings > General > Theme, pure black and accent on the window
+                    Appearance.apply()
+                }
         }
     }
 }

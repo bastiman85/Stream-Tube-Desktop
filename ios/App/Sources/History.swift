@@ -115,4 +115,11 @@ enum WatchedVideos {
         list.append(id)
         d.set(list.suffix(limit).joined(separator: "\n"), forKey: key)
     }
+
+    /// Settings > History & privacy > "Clear watch history": the watched videos and the
+    /// resume positions kept on this device (the account's history stays on YouTube).
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+        UserDefaults.standard.removeObject(forKey: PlayerPrefs.resumePositions)
+    }
 }
