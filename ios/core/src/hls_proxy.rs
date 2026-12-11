@@ -7,9 +7,12 @@
 //! the player gets a `http://127.0.0.1` URL instead; this server fetches each playlist
 //! and segment over the family in its URL and rewrites the playlists' URLs to itself
 //! (the desktop app's `player::proxy`, trimmed to HLS).
+//!
+//! Each local URL carries the URL it stands for (base64url), so it holds no table: a
+//! live stream's playlist lists an hour of 1 s segments and AVPlayer reloads it every
+//! second, which turned over any table of handed-out ids before AVPlayer asked for them.
 use anyhow::{Result, anyhow};
 use parking_lot::Mutex;
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -18,8 +21,6 @@ struct Server {
     port: u16,
     /// any app can reach a loopback port: every path starts with this secret
     token: String,
-    urls: Mutex<HashMap<u64, String>>,
-    next: Mutex<u64>,
 }
 
 static SERVER: Mutex<Option<Arc<Server>>> = Mutex::new(None);
@@ -33,7 +34,7 @@ fn server() -> Option<Arc<Server>> {
     }
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
     let port = listener.local_addr().ok()?.port();
-    let s = Arc::new(Server { port, token: token(), urls: Mutex::new(HashMap::new()), next: Mutex::new(0) });
+    let s = Arc::new(Server { port, token: token() });
     let served = s.clone();
     std::thread::Builder::new()
         .name("hls-proxy".into())
@@ -90,40 +91,63 @@ pub fn player_url(hls_url: &str) -> String {
 /// The manifest behind a URL `player_url` gave out (the URL itself for any other).
 pub fn original(url: &str) -> String {
     let Some(s) = SERVER.lock().clone() else { return url.to_string() };
-    id_of(&s, url.strip_prefix(&format!("http://127.0.0.1:{}", s.port)).unwrap_or(""))
-        .and_then(|id| s.urls.lock().get(&id).cloned())
+    url.strip_prefix(&format!("http://127.0.0.1:{}", s.port))
+        .and_then(|path| url_of(&s, path))
         .unwrap_or_else(|| url.to_string())
 }
 
 fn local(s: &Server, url: &str) -> String {
-    let id = {
-        let mut n = s.next.lock();
-        *n += 1;
-        *n
-    };
-    let mut urls = s.urls.lock();
-    // one entry per playlist and segment: old ones belong to videos no longer playing
-    if urls.len() > 20_000 {
-        urls.retain(|k, _| *k + 10_000 >= id);
-    }
-    urls.insert(id, url.to_string());
-    let kind = if is_playlist(url) { "m" } else { "s" };
-    let ext = if kind == "m" { ".m3u8" } else { "" };
-    format!("http://127.0.0.1:{}/{}/{kind}/{id}{ext}", s.port, s.token)
+    let (kind, ext) = if is_playlist(url) { ("m", ".m3u8") } else { ("s", "") };
+    format!("http://127.0.0.1:{}/{}/{kind}/{}{ext}", s.port, s.token, encode(url.as_bytes()))
 }
 
 fn is_playlist(url: &str) -> bool {
     url.contains("/api/manifest/") || url.split('?').next().is_some_and(|p| p.ends_with(".m3u8"))
 }
 
-/// The entry id in a request path `/<token>/<m|s>/<id>[.m3u8]`, None without the secret.
-fn id_of(s: &Server, path: &str) -> Option<u64> {
+/// The URL in a request path `/<token>/<m|s>/<base64url>[.m3u8]`, None without the
+/// secret or for anything but a googlevideo URL.
+fn url_of(s: &Server, path: &str) -> Option<String> {
     let rest = path.strip_prefix('/')?;
     let given = rest.get(..s.token.len())?;
     let same = given.bytes().zip(s.token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
     let rest = rest[s.token.len()..].strip_prefix('/')?;
-    let (_, id) = rest.split_once('/')?;
-    same.then(|| id.trim_end_matches(".m3u8").parse().ok()).flatten()
+    let (_, enc) = rest.split_once('/')?;
+    let url = String::from_utf8(decode(enc.trim_end_matches(".m3u8"))?).ok()?;
+    // only what YouTube's playlists point at: the server fetches nothing else
+    let host = url.strip_prefix("https://")?.split('/').next()?;
+    (same && host.ends_with(".googlevideo.com")).then_some(url)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// base64url without padding.
+fn encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 4 / 3 + 3);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..=chunk.len() {
+            out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+fn decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for chunk in s.as_bytes().chunks(4) {
+        if chunk.len() == 1 {
+            return None;
+        }
+        let mut n = 0u32;
+        for (i, c) in chunk.iter().enumerate() {
+            n |= (B64.iter().position(|b| b == c)? as u32) << (18 - 6 * i);
+        }
+        for i in 0..chunk.len() - 1 {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// googlevideo URLs carry the address they were handed out to (`ip=` or `/ip/<addr>/`):
@@ -185,7 +209,7 @@ fn serve(s: &Server, conn: TcpStream) -> Result<()> {
         }
     }
     let mut out = conn;
-    let Some(url) = id_of(s, &path).and_then(|id| s.urls.lock().get(&id).cloned()) else {
+    let Some(url) = url_of(s, &path) else {
         out.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
         return Ok(());
     };
@@ -243,14 +267,32 @@ mod tests {
     }
 
     #[test]
+    fn base64url_round_trip() {
+        for n in 0..8 {
+            let bytes: Vec<u8> = (0..n).map(|i| (i * 37 + 250) as u8).collect();
+            assert_eq!(decode(&encode(&bytes)), Some(bytes));
+        }
+        assert_eq!(encode(b"Man"), "TWFu");
+        assert_eq!(encode(b"Ma"), "TWE");
+    }
+
+    #[test]
     fn rewrites_lines_and_uris() {
-        let s = Server { port: 1, token: "t".into(), urls: Mutex::new(HashMap::new()), next: Mutex::new(0) };
-        let m = "#EXTM3U\n#EXT-X-MEDIA:URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/ip/1.2.3.4/index.m3u8\",TYPE=AUDIO\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://rr1.googlevideo.com/videoplayback/ip/1.2.3.4/seg.ts\n";
-        let r = rewrite(&s, m);
-        assert!(r.contains("URI=\"http://127.0.0.1:1/t/m/1.m3u8\",TYPE=AUDIO"), "{r}");
-        assert!(r.contains("\nhttp://127.0.0.1:1/t/s/2\n"), "{r}");
-        assert_eq!(id_of(&s, "/t/m/1.m3u8"), Some(1));
-        assert_eq!(id_of(&s, "/x/m/1.m3u8"), None);
+        let s = Server { port: 1, token: "t".into() };
+        let audio = "https://manifest.googlevideo.com/api/manifest/hls_playlist/ip/1.2.3.4/index.m3u8";
+        let segment = "https://rr1.googlevideo.com/videoplayback/ip/1.2.3.4/seg.ts";
+        let m = format!("#EXTM3U\n#EXT-X-MEDIA:URI=\"{audio}\",TYPE=AUDIO\n#EXT-X-STREAM-INF:BANDWIDTH=1\n{segment}\n");
+        let r = rewrite(&s, &m);
+        let a = format!("http://127.0.0.1:1/t/m/{}.m3u8", encode(audio.as_bytes()));
+        let g = format!("http://127.0.0.1:1/t/s/{}", encode(segment.as_bytes()));
+        assert!(r.contains(&format!("URI=\"{a}\",TYPE=AUDIO")), "{r}");
+        assert!(r.contains(&format!("\n{g}\n")), "{r}");
+        // the same URL always gets the same local URL, and it leads back to it
+        assert_eq!(rewrite(&s, &m), r);
+        assert_eq!(url_of(&s, a.strip_prefix("http://127.0.0.1:1").unwrap()).as_deref(), Some(audio));
+        assert_eq!(url_of(&s, g.strip_prefix("http://127.0.0.1:1").unwrap()).as_deref(), Some(segment));
+        assert_eq!(url_of(&s, &format!("/x/s/{}", encode(segment.as_bytes()))), None);
+        assert_eq!(url_of(&s, &format!("/t/s/{}", encode(b"https://example.com/x"))), None);
     }
 
     /// A real video through the server over the family its manifest is bound to:
@@ -271,5 +313,34 @@ mod tests {
         eprintln!("segment {} bytes", bytes.len());
         assert!(bytes.len() > 1000);
         assert!(crate::captions::audio_tracks(&p.hls_url).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    /// A live stream's playlist reloaded through the server, then a segment from the
+    /// first load: `cargo test live_stream_proxy -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_stream_proxy() {
+        crate::FAMILY.store(1, std::sync::atomic::Ordering::Relaxed);
+        let id = std::env::var("LIVE").unwrap_or_else(|_| "eTd0sdXRFqQ".into());
+        let mut p = crate::playback(&id).expect("playback");
+        p.hls_url = player_url(&p.hls_url);
+        let get = |u: &str| ureq::get(u).call().unwrap().body_mut().with_config().limit(64 << 20).read_to_string().unwrap();
+        let master = get(&p.hls_url);
+        let variant = master.lines().find(|l| l.starts_with("http://")).expect("a variant").to_string();
+        let t = std::time::Instant::now();
+        let first = get(&variant);
+        eprintln!("variant {} bytes in {:?}", first.len(), t.elapsed());
+        for _ in 0..3 {
+            get(&variant);
+        }
+        let segment = first.lines().filter(|l| l.starts_with("http://")).last().expect("a segment");
+        let status = ureq::get(segment).config().http_status_as_error(false).build().call().unwrap().status();
+        eprintln!("segment from the first load after 3 reloads: {status}");
+        assert!(status.is_success());
     }
 }
