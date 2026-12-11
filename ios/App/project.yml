@@ -23,6 +23,9 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         # background audio, and what Picture in Picture needs
         UIBackgroundModes: [audio]
+        # the core's hls_proxy on 127.0.0.1 (plain HTTP) when a manifest is bound to one IP family
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     dependencies:
       - framework: ../build/StreamTubeCore.xcframework
         embed: false

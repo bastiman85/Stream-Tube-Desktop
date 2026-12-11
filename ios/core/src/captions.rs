@@ -123,6 +123,8 @@ pub fn cues(url: &str) -> Result<Vec<Cue>> {
 /// The audio renditions of an HLS master playlist (the player's `hls_url`), once each
 /// (YouTube repeats them for every audio group), in the manifest's order.
 pub fn audio_tracks(hls_url: &str) -> Result<Vec<AudioTrack>> {
+    // a local `hls_proxy` URL: the manifest it stands for, fetched over its own family
+    let hls_url = &crate::hls_proxy::original(hls_url);
     if !hls_url.starts_with("https://") {
         return Err(anyhow!("not an HLS URL"));
     }

@@ -521,6 +521,7 @@ final class PlayerModel: ObservableObject {
                 }
             }
         case .failed:
+            log("item failed: \(String(describing: p.item.error)) \(p.item.errorLog()?.events.last.map { "\($0.errorStatusCode) \($0.errorComment ?? "") \($0.uri ?? "")" } ?? "")")
             pendingStart = nil
         default:
             break

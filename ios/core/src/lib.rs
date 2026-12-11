@@ -12,6 +12,7 @@
 //! Captions and the audio tracks of dubbed videos are in `captions`.
 //! A channel's page (header, tabs, Home shelves, paging) is in `channel`.
 //! IPv4 only and the proxy of every HTTP call (Settings > Network) are in `network`.
+//! `hls_proxy` serves AVPlayer a manifest bound to the family the core was held to.
 
 mod account;
 mod captions;
@@ -19,6 +20,7 @@ mod chapters;
 mod channel;
 mod comments;
 mod downloads;
+mod hls_proxy;
 mod network;
 mod tracking;
 
@@ -824,7 +826,11 @@ pub extern "C" fn st_search(query: *const c_char) -> *mut c_char {
 /// What to play as `{"ok": Playback}`.
 #[unsafe(no_mangle)]
 pub extern "C" fn st_playback(video_id: *const c_char) -> *mut c_char {
-    respond(arg(video_id).and_then(|id| playback(&id)))
+    // AVPlayer can't pick the IP family the manifest is bound to: `hls_proxy` can
+    respond(arg(video_id).and_then(|id| playback(&id)).map(|mut p| {
+        p.hls_url = hls_proxy::player_url(&p.hls_url);
+        p
+    }))
 }
 
 /// The cues of a caption track (a `Playback` caption's `url`): `{"ok": [Cue]}`.
