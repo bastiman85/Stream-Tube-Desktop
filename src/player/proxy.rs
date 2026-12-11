@@ -93,9 +93,22 @@ fn strip_token<'a>(path: &'a str, token: &str) -> Option<&'a str> {
     (same && rest.starts_with('/')).then_some(rest)
 }
 
-/// Marks entries served as HLS playlists / plain pass-through instead of ranged media.
-const HLS: &str = "#hls";
-const PASS: &str = "#pass";
+/// HLS playlists (/h/) and pass-through files (/p/) carry their URL in the
+/// path instead of a table id. A live playlist lists an hour of one-second
+/// segments and mpv reloads it every second, so table ids for its segments
+/// pushed the playlists themselves out of the table within seconds (404, EOF,
+/// and the stream was joined again).
+fn in_path(url: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(url)
+}
+
+/// The URL `in_path` put in a request path (`<base64url>[.ext][?query]`).
+fn from_path(rest: &str) -> Option<String> {
+    use base64::Engine;
+    let enc = rest.split(['?', '.']).next()?;
+    String::from_utf8(base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(enc).ok()?).ok()
+}
 
 fn register(p: &Proxy, url: &str, len: Option<u64>, mime: &str) -> u64 {
     let id = {
@@ -104,8 +117,7 @@ fn register(p: &Proxy, url: &str, len: Option<u64>, mime: &str) -> u64 {
         *n
     };
     let mut s = p.streams.lock();
-    // keep the table bounded: old entries belong to videos no longer playing.
-    // HLS registers one entry per segment, so the window is generous.
+    // keep the table bounded: old entries belong to videos no longer playing
     if s.len() > 20_000 {
         let min_keep = id.saturating_sub(10_000);
         s.retain(|k, _| *k >= min_keep);
@@ -134,8 +146,7 @@ pub fn local_hls(url: &str, max_height: u32, audio: Option<&str>) -> String {
 
 pub(super) fn playback_hls(url: &str, max_height: u32, audio: Option<&str>, prefer_avc: bool) -> String {
     let Some(p) = proxy() else { return url.to_string() };
-    let id = register(p, url, None, HLS);
-    let mut url = format!("{}/h/{id}.m3u8?max={max_height}", p.base());
+    let mut url = format!("{}/h/{}.m3u8?max={max_height}", p.base(), in_path(url));
     if let Some(audio) = audio {
         url.push_str("&audio=");
         url.push_str(&crate::api::http::urlencode(audio));
@@ -153,8 +164,7 @@ pub fn local_pass(url: &str) -> String {
         return url.to_string();
     }
     let Some(p) = proxy() else { return url.to_string() };
-    let id = register(p, url, None, PASS);
-    format!("{}/p/{id}", p.base())
+    format!("{}/p/{}", p.base(), in_path(url))
 }
 
 /// Serves normalized VOD captions, falling back to the original track.
@@ -301,7 +311,7 @@ fn rewrite_playlist(p: &Proxy, base: &str, text: &str, max_height: u32) -> Strin
             return format!("{}/invalid", p.base());
         };
         if playlist {
-            format!("{}/h/{}.m3u8?max=0", p.base(), register(p, &url, None, HLS))
+            format!("{}/h/{}.m3u8?max=0", p.base(), in_path(&url))
         } else {
             // libavformat checks segment extensions against the detected
             // container. YouTube often identifies the segment only by a number.
@@ -312,7 +322,7 @@ fn rewrite_playlist(p: &Proxy, base: &str, text: &str, max_height: u32) -> Strin
                 _ if fragmented_mp4 => "m4s",
                 _ => "ts",
             };
-            format!("{}/p/{}.{ext}", p.base(), register(p, &url, None, PASS))
+            format!("{}/p/{}.{ext}", p.base(), in_path(&url))
         }
     };
     let lines: Vec<&str> = text.lines().collect();
@@ -628,10 +638,7 @@ fn serve(mut conn: TcpStream) -> std::io::Result<()> {
     if crate::perf::on() {
         eprintln!("[proxy] {method} {path} range={range:?}");
     }
-    let lookup =|rest: &str| -> Option<String> {
-        let id: u64 = rest.split(['?', '.']).next()?.parse().ok()?;
-        p.streams.lock().get(&id).map(|e| e.url.clone())
-    };
+    let lookup = from_path;
     if let Some(rest) = path.strip_prefix("/h/") {
         let query = rest.split_once('?').map(|q| q.1).unwrap_or("");
         let param = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(k).and_then(|v| v.strip_prefix('=')));
@@ -1267,5 +1274,69 @@ mod live_proxy_tests {
         assert!(reached >= paused_at + 45.0, "playback stopped at {reached:.1}s");
         assert_eq!(broken, 0, "the video broke after the pause, see {}", log.display());
         assert!(after > 45 * 20, "only {after} video frames in 45 s after resuming");
+    }
+
+    /// A live stream through the proxy with the app's live options keeps playing:
+    /// no playlist is refused while mpv reloads it every second. LIVE=<video id>.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "network, macOS libmpv, ~60 s, needs a stream on air"]
+    fn live_stream_keeps_playing() {
+        use std::time::{Duration, Instant};
+        let id = std::env::var("LIVE").expect("LIVE=<id of a stream on air>");
+        let info = crate::api::streams::get_streams(&id).unwrap();
+        assert!(info.is_live, "{id} is not live");
+        let master = super::local_hls(info.hls_url.as_deref().expect("an HLS stream"), 1080, None);
+        let log = std::env::temp_dir().join(format!("streamtube-live-test-{}.log", std::process::id()));
+        let mpv = crate::player::mpv::Mpv::new(
+            &[
+                ("vo", "libmpv"),
+                ("ao", "null"),
+                ("hwdec", "auto-copy"),
+                ("config", "no"),
+                ("cache", "yes"),
+                ("demuxer-max-bytes", "48MiB"),
+                ("demuxer-readahead-secs", "40"),
+                ("network-timeout", "20"),
+                ("log-file", log.to_str().unwrap()),
+            ],
+            |_| {},
+        )
+        .expect("libmpv");
+        mpv.set_render_size(64, 36);
+        // the app's live options (controller.rs)
+        mpv.set("cache-secs", "30");
+        mpv.set("demuxer-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5");
+        mpv.command_sync(&["loadfile", &master]).unwrap();
+        let time = || mpv.get_string("time-pos").and_then(|t| t.parse::<f64>().ok());
+        let started = Instant::now();
+        // time-pos reads 0 until mpv has joined the live edge
+        while time().is_none_or(|t| t < 1.0) && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let first = time().expect("playback did not start");
+        let begin = Instant::now();
+        let (mut stalls, mut stalled_ms, mut was) = (0, 0u128, false);
+        while begin.elapsed() < Duration::from_secs(45) {
+            let waiting = mpv.get_string("paused-for-cache").as_deref() == Some("yes");
+            if waiting && !was {
+                stalls += 1;
+            }
+            if waiting {
+                stalled_ms += 200;
+            }
+            was = waiting;
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let played = time().unwrap_or(first) - first;
+        drop(mpv);
+        eprintln!("{id}: started after {:?}, played {played:.1} s in 45 s, {stalls} cache waits ({stalled_ms} ms), log {}", started.elapsed() - begin.elapsed(), log.display());
+        // close to the live edge mpv holds ~3 s, so a slow playlist reload can still
+        // underrun the audio; what must not happen is the stream ending (404 on a
+        // playlist, then EOF) and the app joining it again every few seconds
+        let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+        let refused = log_text.lines().filter(|l| l.contains("code=404") || l.contains("Failed to reload")).count();
+        assert_eq!(refused, 0, "the proxy refused {refused} live requests, see {}", log.display());
+        assert!((30.0..50.0).contains(&played), "played {played:.1} s of 45 s, see {}", log.display());
     }
 }
