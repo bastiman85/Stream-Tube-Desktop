@@ -889,6 +889,8 @@
   "{0} minutes": "{0}分",
   "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "{0}の購読、{1}の履歴エントリ、{2}のプレイリスト（{3}のビデオ）をインポート",
   "Picture-in-picture above other apps": "ピクチャー イン ピクチャーを常に最前面に表示",
+  "Automatic picture-in-picture": "自動ピクチャー イン ピクチャー",
+  "Open picture-in-picture when you switch to another app while a video plays, and close it when you come back": "動画の再生中に別のアプリに切り替えるとピクチャー イン ピクチャーを開き、戻ると閉じます",
   "Copied to clipboard": "クリップボードにコピーしました",
   "Copy title": "タイトルをコピー",
   "Copy channel name": "チャンネル名をコピー",

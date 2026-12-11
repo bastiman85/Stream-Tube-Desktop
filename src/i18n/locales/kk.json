@@ -889,6 +889,8 @@
   "{0} minutes": "{0} мин",
   "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "{0} жазылымдар, {1} журнал жазулары, {2} ойнату тізімдері ({3} бейнелер) импортталды",
   "Picture-in-picture above other apps": "«Сурет ішіндегі суретті» басқа қолданбалардың үстінде көрсету",
+  "Automatic picture-in-picture": "Автоматты «сурет ішіндегі сурет»",
+  "Open picture-in-picture when you switch to another app while a video plays, and close it when you come back": "Бейне ойнап тұрғанда басқа қолданбаға ауысқанда «сурет ішіндегі суретті» ашу және қайтып келгенде жабу",
   "Copied to clipboard": "Алмасу буферіне көшірілді",
   "Copy title": "Атауын көшіру",
   "Copy channel name": "Арна атауын көшіру",

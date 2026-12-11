@@ -1152,6 +1152,9 @@ impl AppView {
         // "Background play" off: pause when the window is minimized, resume when restored
         // a hold-for-2x can't outlive the window losing focus (the key/button release goes elsewhere)
         subs.push(cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            let active = window.is_window_active();
+            // automatic picture-in-picture (deferred: it opens or closes another window)
+            cx.defer(move |cx| crate::ui::pip::main_window_activation(active, cx));
             if window.is_window_active() {
                 super::history::refresh_current(cx, false);
             } else {

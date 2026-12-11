@@ -889,6 +889,8 @@
   "{0} minutes": "{0} dəq.",
   "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "{0} abunə, {1} tarixçə daxilolmaları, {2} ifa siyahıları ({3} videolar) idxal edildi",
   "Picture-in-picture above other apps": "Digər tətbiqlərin üzərində şəkil içində şəkil",
+  "Automatic picture-in-picture": "Avtomatik şəkil içində şəkil",
+  "Open picture-in-picture when you switch to another app while a video plays, and close it when you come back": "Video oynayarkən başqa tətbiqə keçdikdə şəkil içində şəkli aç, geri qayıtdıqda bağla",
   "Copied to clipboard": "Mübadilə buferinə kopyalandı",
   "Copy title": "Başlığı kopyala",
   "Copy channel name": "Kanal adını kopyala",

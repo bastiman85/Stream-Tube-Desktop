@@ -38,6 +38,9 @@ pub struct Settings {
     pub theater_mode: bool,
     pub theater_full_height: bool,
     pub pip_always_on_top: bool,
+    /// open picture-in-picture when the main window loses focus while a video plays,
+    /// and close it again when the window gets it back (like Chrome)
+    pub auto_pip: bool,
     pub default_quality: u32,
     pub codec_pref: String,
     pub default_speed: f64,
@@ -200,6 +203,7 @@ impl Default for Settings {
             theater_mode: false,
             theater_full_height: false,
             pip_always_on_top: false,
+            auto_pip: false,
             default_quality: 1080,
             codec_pref: "vp9".into(),
             default_speed: 1.0,

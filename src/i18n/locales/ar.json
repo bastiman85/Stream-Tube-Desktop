@@ -883,6 +883,8 @@
   "{0} minutes": "{0} د",
   "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "تم استيراد {0} اشتراكاً، و{1} عنصراً في السجل، و{2} قائمة تشغيل ({3} فيديو)",
   "Picture-in-picture above other apps": "صورة داخل صورة فوق التطبيقات الأخرى",
+  "Automatic picture-in-picture": "صورة داخل صورة تلقائيًا",
+  "Open picture-in-picture when you switch to another app while a video plays, and close it when you come back": "افتح صورة داخل صورة عند الانتقال إلى تطبيق آخر أثناء تشغيل فيديو، وأغلقها عند العودة",
   "Copied to clipboard": "تم النسخ إلى الحافظة",
   "Copy title": "نسخ العنوان",
   "Copy channel name": "نسخ اسم القناة",

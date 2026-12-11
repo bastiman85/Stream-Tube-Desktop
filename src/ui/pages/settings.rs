@@ -767,6 +767,12 @@ impl SettingsPage {
                 switch("pip-always-on-top", s.pip_always_on_top, |s, v| s.pip_always_on_top = v, cx),
                 cx,
             ))
+            .child(row(
+                "Automatic picture-in-picture",
+                "Open picture-in-picture when you switch to another app while a video plays, and close it when you come back",
+                switch("auto-pip", s.auto_pip, |s, v| s.auto_pip = v, cx),
+                cx,
+            ))
             .child(row("Show video title in player", "Display the title in the upper-left corner of the player", switch("spt", s.show_player_title, |s, v| s.show_player_title = v, cx), cx))
             .child(row(
                 "Default quality",

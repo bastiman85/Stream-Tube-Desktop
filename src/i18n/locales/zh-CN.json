@@ -889,6 +889,8 @@
   "{0} minutes": "{0} 分钟",
   "Imported {0} subscriptions, {1} history entries, {2} playlists ({3} videos)": "导入的 {0}订阅, {1}历史条目, {2}播放列表 ({3}视频)",
   "Picture-in-picture above other apps": "画中画显示在其他应用上方",
+  "Automatic picture-in-picture": "自动画中画",
+  "Open picture-in-picture when you switch to another app while a video plays, and close it when you come back": "播放视频时切换到其他应用会打开画中画，返回时关闭",
   "Copied to clipboard": "已复制到剪贴板",
   "Copy title": "复制标题",
   "Copy channel name": "复制频道名称",
