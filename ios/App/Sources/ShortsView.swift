@@ -110,26 +110,32 @@ struct ShortsView: View {
     }
 
     private var pager: some View {
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { i, v in
-                    ShortPage(
-                        video: v, active: isActive(v), near: isNear(i), rating: ratings[v.id],
-                        hasNext: i < items.count - 1,
-                        onRate: { rate(v.id, $0) }, onComments: { comments = $0 },
-                        onEnded: { playNext(after: i) }
-                    )
-                        .containerRelativeFrame([.horizontal, .vertical])
-                        .id(v.id)
+        // the width from the view's own frame: in landscape a vertical scroll view's
+        // container reaches under the side safe areas, which would push the channel and
+        // title off the left edge and the action rail off the right
+        GeometryReader { geo in
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { i, v in
+                        ShortPage(
+                            video: v, active: isActive(v), near: isNear(i), rating: ratings[v.id],
+                            hasNext: i < items.count - 1,
+                            onRate: { rate(v.id, $0) }, onComments: { comments = $0 },
+                            onEnded: { playNext(after: i) }
+                        )
+                            .containerRelativeFrame(.vertical)
+                            .frame(width: geo.size.width)
+                            .id(v.id)
+                    }
                 }
+                .scrollTargetLayout()
             }
-            .scrollTargetLayout()
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $current)
+            .scrollIndicators(.hidden)
+            // a scroll view draws under the status bar; the pages stay below it
+            .clipped()
         }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $current)
-        .scrollIndicators(.hidden)
-        // a scroll view draws under the status bar; the pages stay below it
-        .clipped()
         .onChange(of: current) { loadMoreIfNeeded() }
     }
 
@@ -192,6 +198,8 @@ private struct ShortPage: View {
     let onEnded: () -> Void
     @StateObject private var short = ShortPlayer()
     @EnvironmentObject private var account: Account
+    /// compact in an iPhone's landscape, where the page is too low for the rail's column
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var tapIcon: String?
     @State private var holding = false
     @AppStorage(ShortsPrefs.autoAdvance) private var autoAdvance = false
@@ -301,9 +309,11 @@ private struct ShortPage: View {
         .shadow(color: .black.opacity(0.4), radius: 2)
     }
 
-    /// Android's right action rail: round buttons with a label under each.
+    /// Android's right action rail: round buttons with a label under each; in a row when
+    /// the page is too low for the column (an iPhone in landscape).
     private var rail: some View {
-        VStack(spacing: 12) {
+        let layout = verticalSizeClass == .compact ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
+        return layout {
             let liked = rating == .like, disliked = rating == .dislike
             Button { onRate(liked ? .removelike : .like) } label: {
                 RailButton(icon: "hand.thumbsup.fill", label: likesLabel(liked), active: liked)
