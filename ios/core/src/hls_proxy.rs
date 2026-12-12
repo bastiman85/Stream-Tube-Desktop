@@ -8,6 +8,9 @@
 //! and segment over the family in its URL and rewrites the playlists' URLs to itself
 //! (the desktop app's `player::proxy`, trimmed to HLS).
 //!
+//! Live streams always play through it, on either family: their playlists are cut down
+//! and given a longer target duration (`live_window`), or AVPlayer drops to 240p.
+//!
 //! Each local URL carries the URL it stands for (base64url), so it holds no table: a
 //! live stream's playlist lists an hour of 1 s segments and AVPlayer reloads it every
 //! second, which turned over any table of handed-out ids before AVPlayer asked for them.
@@ -79,9 +82,9 @@ fn needed() -> bool {
 }
 
 /// The URL AVPlayer plays for an HLS master playlist: through the server when the core
-/// is held to one family, else the manifest itself.
-pub fn player_url(hls_url: &str) -> String {
-    if !needed() || family_of_url(hls_url).is_none() {
+/// is held to one family or the stream is live (`live_window`), else the manifest itself.
+pub fn player_url(hls_url: &str, live: bool) -> String {
+    if !(needed() || live) || family_of_url(hls_url).is_none() {
         return hls_url.to_string();
     }
     let Some(s) = server() else { return hls_url.to_string() };
@@ -190,6 +193,105 @@ fn rewrite(s: &Server, playlist: &str) -> String {
     out
 }
 
+/// How much of a live stream's playlist AVPlayer gets, in seconds.
+const LIVE_WINDOW: f64 = 120.0;
+
+/// The target duration a live playlist gets, in seconds (YouTube's is 1).
+const LIVE_TARGET: u64 = 3;
+
+/// A live media playlist as AVPlayer can follow it; None for any other playlist (a
+/// master playlist, a video's, which ends).
+///
+/// YouTube's live playlists say `#EXT-X-TARGETDURATION:1`, and AVPlayer gives up on a
+/// variant whose playlist doesn't change for 1.5 target durations (CoreMedia -12888
+/// "Playlist File unchanged"). One late reload is enough: it falls back to the master's
+/// first variant, 240p, and stays there. So the target duration is raised to
+/// `LIVE_TARGET` (still at least every segment's 1 s, so the playlist stays valid; the
+/// stream starts a few seconds further from live). The playlist is also cut to its
+/// last `LIVE_WINDOW` seconds without YouTube's ad cue tags: it lists an hour of
+/// segments with two cue tags each (5 MB, 6.7 MB rewritten), reloaded all the time.
+fn live_window(playlist: &str) -> Option<String> {
+    if playlist.contains("#EXT-X-ENDLIST") || !playlist.contains("#EXTINF") {
+        return None;
+    }
+    let mut header = Vec::new();
+    let mut sequence = 0u64;
+    let mut discontinuity = 0u64;
+    // each segment: its tags and its URL
+    let mut segments: Vec<(Vec<&str>, &str)> = Vec::new();
+    let mut tags = Vec::new();
+    let mut started = false;
+    for line in playlist.lines().map(str::trim_end).filter(|l| !l.is_empty()) {
+        if let Some(n) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            sequence = n.trim().parse().ok()?;
+        } else if let Some(n) = line.strip_prefix("#EXT-X-DISCONTINUITY-SEQUENCE:") {
+            discontinuity = n.trim().parse().ok()?;
+        } else if line.starts_with("#EXT-X-DATERANGE") || line.starts_with("#EXT-X-CUEPOINT") {
+            // ad cues: most of the playlist, and nothing AVPlayer plays
+        } else if !line.starts_with('#') {
+            started = true;
+            segments.push((std::mem::take(&mut tags), line));
+        } else if started
+            || line.starts_with("#EXTINF")
+            || line.starts_with("#EXT-X-PROGRAM-DATE-TIME")
+            || line.starts_with("#EXT-X-DISCONTINUITY")
+            || line.starts_with("#EXT-X-BYTERANGE")
+        {
+            started = true;
+            tags.push(line);
+        } else {
+            header.push(line);
+        }
+    }
+    let seconds = |tags: &[&str]| {
+        tags.iter()
+            .find_map(|t| t.strip_prefix("#EXTINF:"))
+            .and_then(|d| d.split(',').next()?.trim().parse::<f64>().ok())
+            .unwrap_or(1.0)
+    };
+    let mut kept = 0.0;
+    let mut first = segments.len();
+    while first > 0 && kept < LIVE_WINDOW {
+        first -= 1;
+        kept += seconds(&segments[first].0);
+    }
+    let dropped = &segments[..first];
+    sequence += first as u64;
+    discontinuity += dropped.iter().flat_map(|(t, _)| t).filter(|t| **t == "#EXT-X-DISCONTINUITY").count() as u64;
+    // keys and init sections hold for the segments after them
+    let carried: Vec<&str> = ["#EXT-X-KEY", "#EXT-X-MAP"]
+        .iter()
+        .filter_map(|tag| dropped.iter().flat_map(|(t, _)| t).rev().find(|t| t.starts_with(tag)).copied())
+        .collect();
+    let mut out = String::new();
+    for line in &header {
+        match line.strip_prefix("#EXT-X-TARGETDURATION:").and_then(|n| n.trim().parse::<u64>().ok()) {
+            Some(n) => out.push_str(&format!("#EXT-X-TARGETDURATION:{}", n.max(LIVE_TARGET))),
+            None => out.push_str(line),
+        }
+        out.push('\n');
+        if *line == "#EXTM3U" {
+            out.push_str(&format!("#EXT-X-MEDIA-SEQUENCE:{sequence}\n"));
+            if discontinuity > 0 {
+                out.push_str(&format!("#EXT-X-DISCONTINUITY-SEQUENCE:{discontinuity}\n"));
+            }
+        }
+    }
+    for line in carried {
+        out.push_str(line);
+        out.push('\n');
+    }
+    for (tags, url) in &segments[first..] {
+        for t in tags {
+            out.push_str(t);
+            out.push('\n');
+        }
+        out.push_str(url);
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// One request: the playlist rewritten, or the segment passed through as it comes.
 fn serve(s: &Server, conn: TcpStream) -> Result<()> {
     let mut reader = BufReader::new(conn.try_clone()?);
@@ -226,6 +328,7 @@ fn serve(s: &Server, conn: TcpStream) -> Result<()> {
     let reason = status.canonical_reason().unwrap_or("");
     if is_playlist(&url) && status.is_success() {
         let text = resp.body_mut().with_config().limit(16 * 1024 * 1024).read_to_string()?;
+        let text = live_window(&text).unwrap_or(text);
         let body = rewrite(s, &text);
         write!(
             out,
@@ -277,6 +380,35 @@ mod tests {
     }
 
     #[test]
+    fn live_playlist_keeps_its_last_window() {
+        let mut p = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:500\n");
+        for i in 0..400 {
+            p.push_str("#EXT-X-DATERANGE:CLASS=\"CUEPOINT-AD\",ID=\"x\"\n#EXT-X-CUEPOINT:TYPE=AD\n");
+            if i == 0 {
+                p.push_str("#EXT-X-PROGRAM-DATE-TIME:2026-12-12T15:04:05.564+00:00\n");
+            }
+            if i == 100 || i == 350 {
+                p.push_str("#EXT-X-DISCONTINUITY\n");
+            }
+            p.push_str(&format!("#EXTINF:1.0,\nhttps://r.googlevideo.com/videoplayback/sq/{}/file/seg.ts\n", 500 + i));
+        }
+        let w = live_window(&p).unwrap();
+        let segs: Vec<&str> = w.lines().filter(|l| l.starts_with("https://")).collect();
+        assert_eq!(segs.len(), 120);
+        assert!(segs[0].contains("/sq/780/"), "{}", segs[0]);
+        assert!(w.contains("#EXT-X-MEDIA-SEQUENCE:780\n"), "{w}");
+        // the discontinuity at 600 was cut off, the one at 850 stays
+        assert!(w.contains("#EXT-X-DISCONTINUITY-SEQUENCE:1\n"), "{w}");
+        assert_eq!(w.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+        assert!(!w.contains("CUEPOINT") && !w.contains("DATERANGE"));
+        assert!(w.starts_with("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:780\n"), "{w}");
+        assert!(w.contains("#EXT-X-TARGETDURATION:3\n"), "{w}");
+        // a video's playlist (it ends) and a master playlist stay as they are
+        assert!(live_window(&format!("{p}#EXT-X-ENDLIST\n")).is_none());
+        assert!(live_window("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://x/index.m3u8\n").is_none());
+    }
+
+    #[test]
     fn rewrites_lines_and_uris() {
         let s = Server { port: 1, token: "t".into() };
         let audio = "https://manifest.googlevideo.com/api/manifest/hls_playlist/ip/1.2.3.4/index.m3u8";
@@ -302,7 +434,7 @@ mod tests {
     fn live_proxy() {
         crate::FAMILY.store(1, std::sync::atomic::Ordering::Relaxed);
         let mut p = crate::playback("9bZkp7q19f0").expect("playback");
-        p.hls_url = player_url(&p.hls_url);
+        p.hls_url = player_url(&p.hls_url, p.is_live);
         assert!(p.hls_url.starts_with("http://127.0.0.1"), "{}", p.hls_url);
         let local = ureq::get(&p.hls_url).call().unwrap().body_mut().read_to_string().unwrap();
         let variant = local.lines().find(|l| l.starts_with("http://")).expect("a variant");
@@ -328,7 +460,7 @@ mod live_tests {
         crate::FAMILY.store(1, std::sync::atomic::Ordering::Relaxed);
         let id = std::env::var("LIVE").unwrap_or_else(|_| "eTd0sdXRFqQ".into());
         let mut p = crate::playback(&id).expect("playback");
-        p.hls_url = player_url(&p.hls_url);
+        p.hls_url = player_url(&p.hls_url, p.is_live);
         let get = |u: &str| ureq::get(u).call().unwrap().body_mut().with_config().limit(64 << 20).read_to_string().unwrap();
         let master = get(&p.hls_url);
         let variant = master.lines().find(|l| l.starts_with("http://")).expect("a variant").to_string();

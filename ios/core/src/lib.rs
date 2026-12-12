@@ -832,9 +832,10 @@ pub extern "C" fn st_search(query: *const c_char) -> *mut c_char {
 /// What to play as `{"ok": Playback}`.
 #[unsafe(no_mangle)]
 pub extern "C" fn st_playback(video_id: *const c_char) -> *mut c_char {
-    // AVPlayer can't pick the IP family the manifest is bound to: `hls_proxy` can
+    // AVPlayer can't pick the IP family the manifest is bound to, nor follow YouTube's
+    // live playlists as they are: `hls_proxy` can
     respond(arg(video_id).and_then(|id| playback(&id)).map(|mut p| {
-        p.hls_url = hls_proxy::player_url(&p.hls_url);
+        p.hls_url = hls_proxy::player_url(&p.hls_url, p.is_live);
         p
     }))
 }
