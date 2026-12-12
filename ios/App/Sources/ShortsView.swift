@@ -208,7 +208,7 @@ private struct ShortPage: View {
             Color.black
             ShortSurface(player: short.player)
             if !short.started {
-                AsyncImage(url: URL(string: video.thumbnail)) { $0.resizable().scaledToFill() } placeholder: { Color.black }
+                AsyncImage(url: URL(string: video.thumbnail)) { $0.resizable().scaledToFit() } placeholder: { Color.black }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
                     .allowsHitTesting(false)
@@ -526,7 +526,7 @@ private struct RailButton: View {
     }
 }
 
-/// The Short's picture, filling the page.
+/// The Short's picture, whole (letterboxed) on the page.
 private struct ShortSurface: UIViewRepresentable {
     let player: AVPlayer
 
@@ -538,7 +538,7 @@ private struct ShortSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> LayerView {
         let v = LayerView()
         v.backgroundColor = .black
-        v.playerLayer.videoGravity = .resizeAspectFill
+        v.playerLayer.videoGravity = .resizeAspect
         v.playerLayer.player = player
         return v
     }
