@@ -381,6 +381,12 @@ fn collect_videos(v: &Value, out: &mut Vec<Video>) {
 pub struct Feed {
     pub videos: Vec<Video>,
     pub continuation: Option<String>,
+    /// the subscriptions feed's own shelves on its first page (`account::subscriptions`):
+    /// YouTube's "Most relevant" picks and the Shorts; `videos` then holds the latest
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub relevant: Vec<Video>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shorts: Vec<Video>,
 }
 
 /// The last continuation token in a response (the desktop app's `walk_items` cases).
@@ -423,7 +429,7 @@ fn continuation(v: &Value) -> Option<String> {
 fn feed(r: &Value) -> Feed {
     let mut videos = Vec::new();
     collect_videos(r, &mut videos);
-    Feed { videos, continuation: continuation(r) }
+    Feed { videos, continuation: continuation(r), ..Default::default() }
 }
 
 fn web_call(endpoint: &str, body: Value) -> Result<Value> {
@@ -610,7 +616,7 @@ pub fn shorts_feed(token: Option<&str>) -> Result<Feed> {
     let r = match web_call("reel/reel_watch_sequence", json!({ "sequenceParams": seq })) {
         Ok(r) => r,
         // the seed alone still plays; the sequence is asked for again with the next page
-        Err(_) if !videos.is_empty() => return Ok(Feed { videos, continuation: Some(seq) }),
+        Err(_) if !videos.is_empty() => return Ok(Feed { videos, continuation: Some(seq), ..Default::default() }),
         Err(e) => return Err(e),
     };
     let (ids, continuation) = reel_sequence(&r);
@@ -619,7 +625,7 @@ pub fn shorts_feed(token: Option<&str>) -> Result<Feed> {
             videos.push(short(&id));
         }
     }
-    Ok(Feed { videos, continuation })
+    Ok(Feed { videos, continuation, ..Default::default() })
 }
 
 fn playability_error(r: &Value) -> Option<anyhow::Error> {

@@ -160,28 +160,11 @@ struct VideoGrid: View {
     /// the list's own "remove" item in each card's ⋮
     var removal: CardRemoval?
     @Environment(\.openVideo) private var openVideo
-    @AppStorage(FeedPrefs.hideShorts) private var hideShorts = false
-    @AppStorage(FeedPrefs.hideLive) private var hideLive = false
-    @AppStorage(FeedPrefs.hideUpcoming) private var hideUpcoming = false
-    @AppStorage(FeedPrefs.hideWatched) private var hideWatched = false
-    @AppStorage(WatchedVideos.key) private var watched = ""
-    @AppStorage(FeedPrefs.blockedKeywords) private var keywords = ""
-    @AppStorage(FeedPrefs.blockedChannels) private var channels = ""
+    private var filters = FeedFilters()
     @AppStorage(LayoutPrefs.gridColumns) private var columns = 0
 
-    private var shown: [Video] {
-        guard filtering != .off else { return videos }
-        let filter = ContentFilter(
-            hideShorts: hideShorts, hideLive: hideLive, hideUpcoming: hideUpcoming,
-            watched: hideWatched && filtering == .feed ? WatchedVideos.ids(watched) : [],
-            keywords: (FeedPrefs.decode(keywords) as [String]).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty },
-            channels: FeedPrefs.decode(channels)
-        )
-        return videos.filter(filter.allows)
-    }
-
     var body: some View {
-        let shown = shown
+        let shown = filters.apply(videos, filtering)
         let grid = columns > 0
             ? Array(repeating: GridItem(.flexible(), spacing: 0, alignment: .top), count: columns)
             : [GridItem(.adaptive(minimum: 300), spacing: 0, alignment: .top)]
@@ -192,6 +175,29 @@ struct VideoGrid: View {
                     .onAppear { onAppear(v == shown.last ? videos.last ?? v : v) }
             }
         }
+    }
+}
+
+/// Settings > Feed & content as one property: a view holding it redraws when they change,
+/// and `apply` keeps the videos they allow (a `VideoGrid`, the subscriptions shelves).
+struct FeedFilters: DynamicProperty {
+    @AppStorage(FeedPrefs.hideShorts) var hideShorts = false
+    @AppStorage(FeedPrefs.hideLive) private var hideLive = false
+    @AppStorage(FeedPrefs.hideUpcoming) private var hideUpcoming = false
+    @AppStorage(FeedPrefs.hideWatched) private var hideWatched = false
+    @AppStorage(WatchedVideos.key) private var watched = ""
+    @AppStorage(FeedPrefs.blockedKeywords) private var keywords = ""
+    @AppStorage(FeedPrefs.blockedChannels) private var channels = ""
+
+    func apply(_ videos: [Video], _ filtering: Filtering) -> [Video] {
+        guard filtering != .off else { return videos }
+        let filter = ContentFilter(
+            hideShorts: hideShorts, hideLive: hideLive, hideUpcoming: hideUpcoming,
+            watched: hideWatched && filtering == .feed ? WatchedVideos.ids(watched) : [],
+            keywords: (FeedPrefs.decode(keywords) as [String]).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty },
+            channels: FeedPrefs.decode(channels)
+        )
+        return videos.filter(filter.allows)
     }
 }
 

@@ -499,6 +499,9 @@ extension PlaylistView {
 @MainActor
 final class SignedInList: ObservableObject {
     @Published var videos: [Video]?
+    /// the subscriptions feed's shelves above `videos` (Most relevant, Shorts)
+    @Published var relevant: [Video] = []
+    @Published var shorts: [Video] = []
     @Published var error: String?
     private var continuation: String?
     private var loadingMore = false
@@ -522,6 +525,8 @@ final class SignedInList: ObservableObject {
         do {
             let feed = try await first(try await account.token())
             videos = feed.videos
+            relevant = feed.relevant ?? []
+            shorts = feed.shorts ?? []
             continuation = feed.continuation
         } catch {
             if videos == nil { self.error = error.localizedDescription }
@@ -557,6 +562,8 @@ final class SignedInList: ObservableObject {
 
     func reset() {
         videos = nil
+        relevant = []
+        shorts = []
         error = nil
         continuation = nil
     }
@@ -617,13 +624,25 @@ struct VideoFeed: View {
     /// the list's own "remove" item in each card's ⋮
     var removal: CardRemoval?
 
+    private var filters = FeedFilters()
+
     var body: some View {
         ScrollView {
             if let videos = list.videos {
-                if videos.isEmpty {
+                // the subscriptions feed: YouTube's picks and the Shorts in rows, then the
+                // latest videos (the picks come in no date order, so they don't lead the list)
+                let relevant = filters.apply(list.relevant, filtering)
+                let shorts = filters.hideShorts && filtering != .off ? [] : filters.apply(list.shorts, filtering)
+                let shelves = !relevant.isEmpty || !shorts.isEmpty
+                if videos.isEmpty && !shelves {
                     ContentUnavailableView(empty, systemImage: "play.rectangle")
                 } else {
-                    VideoGrid(videos: videos, filtering: filtering, onAppear: { list.more(after: $0) }, removal: removal)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if !relevant.isEmpty { FeedShelf(title: "Most relevant", videos: relevant) }
+                        if !shorts.isEmpty { FeedShelf(title: "Shorts", videos: shorts, shorts: true) }
+                        if shelves && !videos.isEmpty { FeedShelfTitle(title: "Latest") }
+                        VideoGrid(videos: videos, filtering: filtering, onAppear: { list.more(after: $0) }, removal: removal)
+                    }
                 }
             } else if let error = list.error {
                 ContentUnavailableView("Couldn't load", systemImage: "exclamationmark.triangle", description: Text(error))
@@ -633,6 +652,49 @@ struct VideoFeed: View {
         }
         .refreshable { await list.reload() }
         .underSideBar()
+    }
+}
+
+/// A heading over a row of videos or a list (the channel page's shelf headings).
+struct FeedShelfTitle: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 16, weight: .bold))
+            .foregroundStyle(Theme.text)
+            .lineLimit(1)
+            .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
+            .clearOfSideBar()
+    }
+}
+
+/// A heading and a row of videos to swipe through, as a channel page's shelves.
+struct FeedShelf: View {
+    let title: String
+    let videos: [Video]
+    var shorts = false
+    @Environment(\.openVideo) private var openVideo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            FeedShelfTitle(title: title)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 10) {
+                    ForEach(videos) { v in
+                        Button { openVideo(v) } label: {
+                            if shorts { ShortTile(video: v).frame(width: 150) } else { ShelfVideo(video: v) }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .scrollIndicators(.hidden)
+            // a horizontal scroll view draws into the side safe area: keep its cards clear of
+            // the camera and a side status bar (the iPhone Duo's front screen)
+            .clipped()
+        }
     }
 }
 

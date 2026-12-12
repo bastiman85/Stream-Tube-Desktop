@@ -185,6 +185,10 @@ struct AudioTrack: Decodable {
 struct Feed: Decodable {
     let videos: [Video]
     let continuation: String?
+    /// the subscriptions feed's first page: YouTube's "Most relevant" picks and the Shorts,
+    /// apart from the latest videos in `videos`
+    var relevant: [Video]? = nil
+    var shorts: [Video]? = nil
 }
 
 /// A sign-in code to approve at youtube.com/activate (ios/core `account::DeviceCode`).

@@ -129,7 +129,7 @@ pub fn playlist_continue(token: &str) -> Result<Feed> {
 }
 
 fn parse_playlist(r: &Value) -> crate::account::PlaylistPage {
-    let Feed { videos, continuation } = feed(r.get("contents").unwrap_or(&Value::Null));
+    let Feed { videos, continuation, .. } = feed(r.get("contents").unwrap_or(&Value::Null));
     let mut page = crate::account::PlaylistPage { videos, continuation, ..Default::default() };
     page.title = r.pointer("/metadata/playlistMetadataRenderer/title").and_then(Value::as_str).unwrap_or_default().to_string();
     if let Some(h) = r.pointer("/header/pageHeaderRenderer") {

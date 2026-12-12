@@ -599,7 +599,7 @@ private struct ChannelHome: View {
 }
 
 /// A video in a Home shelf (Android `ShelfVideo`): 220pt wide, the title and views • age.
-private struct ShelfVideo: View {
+struct ShelfVideo: View {
     let video: Video
     @AppStorage(FeedPrefs.hideViewCounts) private var hideViews = false
 

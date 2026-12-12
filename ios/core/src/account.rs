@@ -3,7 +3,7 @@
 //! trimmed: the core keeps nothing on disk, so the app keeps the refresh token (in the
 //! Keychain) and passes an access token to every signed-in call.
 
-use crate::{Feed, Video, best_thumb, feed, find, find_all, https, is_ad, post_json, post_json_status, text};
+use crate::{Feed, Video, best_thumb, collect_videos, continuation, feed, find, find_all, https, is_ad, post_json, post_json_status, text};
 use anyhow::{Result, anyhow};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -207,9 +207,47 @@ pub fn home(access_token: &str) -> Result<Feed> {
     Ok(with_avatars(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEwhat_to_watch" }))?)))
 }
 
-/// The account's subscriptions feed.
+/// The account's subscriptions feed: the latest videos, and on the first page YouTube's
+/// "Most relevant" picks and the Shorts apart from them (`subscription_shelves`).
 pub fn subscriptions(access_token: &str) -> Result<Feed> {
-    Ok(with_avatars(feed(&tv_call(access_token, "browse", json!({ "browseId": "FEsubscriptions" }))?)))
+    let r = tv_call(access_token, "browse", json!({ "browseId": "FEsubscriptions" }))?;
+    let (relevant, latest, shorts) = subscription_shelves(&r);
+    // one avatar lookup for both lists of cards (Shorts show none)
+    let picks = relevant.len();
+    let mut cards = with_avatars(Feed { videos: [relevant, latest].concat(), ..Default::default() }).videos;
+    let latest = cards.split_off(picks);
+    Ok(Feed { videos: latest, continuation: continuation(&r), relevant: cards, shorts })
+}
+
+/// The TV client's subscriptions page comes in shelves: "Most relevant" (the one with a
+/// heading: YouTube's picks, in no date order, so days-old videos come first), untitled
+/// shelves with the latest videos, newest first, and a Shorts shelf. Without shelves (a
+/// continuation page) every video is one of the latest.
+fn subscription_shelves(r: &Value) -> (Vec<Video>, Vec<Video>, Vec<Video>) {
+    let mut shelves = Vec::new();
+    find_all(r, "shelfRenderer", &mut shelves);
+    let (mut relevant, mut latest, mut shorts) = (Vec::new(), Vec::new(), Vec::new());
+    if shelves.is_empty() {
+        collect_videos(r, &mut latest);
+    }
+    for shelf in shelves {
+        let is_shorts = shelf.get("tvhtml5ShelfRendererType").and_then(Value::as_str) == Some("TVHTML5_SHELF_RENDERER_TYPE_SHORTS");
+        if is_shorts {
+            // its tiles are TILE_CONTENT_TYPE_SHORTS, which collect_videos leaves out
+            let mut tiles = Vec::new();
+            find_all(shelf, "tileRenderer", &mut tiles);
+            for v in tiles.into_iter().filter_map(|t| tile(t, true)) {
+                if !shorts.iter().any(|o: &Video| o.id == v.id) {
+                    shorts.push(v);
+                }
+            }
+            continue;
+        }
+        let list = if shelf.get("headerRenderer").is_some() { &mut relevant } else { &mut latest };
+        // collect_videos leaves out the ids already in the list
+        collect_videos(shelf, list);
+    }
+    (relevant, latest, shorts)
 }
 
 /// The account's watch history, most recent first.
@@ -570,7 +608,7 @@ pub fn playlist(access_token: &str, playlist_id: &str) -> Result<PlaylistPage> {
 }
 
 fn parse_playlist(r: &Value) -> PlaylistPage {
-    let Feed { videos, continuation } = feed(r);
+    let Feed { videos, continuation, .. } = feed(r);
     let mut page = PlaylistPage { videos, continuation, ..Default::default() };
     if let Some(m) = find(r, "entityMetadataRenderer") {
         page.title = text(m.get("title"));
@@ -583,11 +621,18 @@ fn parse_playlist(r: &Value) -> PlaylistPage {
 
 /// A TV client tile (home, subscriptions, playlists): the desktop app's `parse_tile`, videos only.
 pub(crate) fn from_tile(t: &Value) -> Option<Video> {
+    tile(t, false)
+}
+
+/// A tile as a video; Shorts tiles (`TILE_CONTENT_TYPE_SHORTS`) only when `shorts` (the
+/// subscriptions page's Shorts shelf: other lists leave Shorts out).
+fn tile(t: &Value, shorts: bool) -> Option<Video> {
     if is_ad(t) {
         return None;
     }
     let ctype = t.get("contentType").and_then(Value::as_str).unwrap_or("");
-    if !ctype.is_empty() && ctype != "TILE_CONTENT_TYPE_VIDEO" {
+    let short = shorts && ctype == "TILE_CONTENT_TYPE_SHORTS";
+    if !ctype.is_empty() && ctype != "TILE_CONTENT_TYPE_VIDEO" && !short {
         return None;
     }
     // a show tile opens the show's page, not a video
@@ -664,6 +709,39 @@ mod tests {
 
     fn line(t: &str) -> Value {
         json!({ "lineItemRenderer": { "text": { "runs": [{ "text": t }] } } })
+    }
+
+    /// The TV subscriptions page's shelves, as it came on 2026-12-11: "Most relevant" with
+    /// a heading, untitled shelves of the latest videos, and the Shorts shelf.
+    #[test]
+    fn subscription_shelves_split_picks_latest_and_shorts() {
+        let tile = |id: &str| json!({ "tileRenderer": { "contentType": "TILE_CONTENT_TYPE_VIDEO", "contentId": id, "metadata": { "tileMetadataRenderer": { "title": { "simpleText": id } } } } });
+        let shelf = |extra: Value, ids: &[&str]| {
+            let mut s = json!({ "content": { "horizontalListRenderer": { "items": ids.iter().map(|i| tile(i)).collect::<Vec<_>>() } } });
+            s.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            json!({ "shelfRenderer": s })
+        };
+        let r = json!({ "contents": { "tvBrowseRenderer": { "content": { "tvSurfaceContentRenderer": { "content": { "sectionListRenderer": { "contents": [
+            shelf(json!({ "headerRenderer": { "shelfHeaderRenderer": { "avatarLockup": { "avatarLockupRenderer": { "title": { "runs": [{ "text": "Mest relevanta" }] } } } } } }), &["old", "new1"]),
+            shelf(json!({ "tvhtml5Metadata": { "retainShelfIndex": true } }), &["new1", "new2"]),
+            shelf(json!({ "tvhtml5Metadata": { "retainShelfIndex": true } }), &["new3"]),
+            json!({ "shelfRenderer": {
+                "tvhtml5ShelfRendererType": "TVHTML5_SHELF_RENDERER_TYPE_SHORTS", "headerRenderer": { "shelfHeaderRenderer": {} },
+                "content": { "horizontalListRenderer": { "items": [{ "tileRenderer": { "contentType": "TILE_CONTENT_TYPE_SHORTS", "contentId": "s1", "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "s1" } } } } }] } }
+            } }),
+        ] } } } } } } });
+        let ids = |v: &[Video]| v.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+        let (relevant, latest, shorts) = subscription_shelves(&r);
+        assert_eq!(ids(&relevant), ["old", "new1"]);
+        // a pick that is also among the latest stays in both
+        assert_eq!(ids(&latest), ["new1", "new2", "new3"]);
+        // Shorts tiles count only in the Shorts shelf
+        assert_eq!(ids(&shorts), ["s1"]);
+        assert!(from_tile(&json!({ "contentType": "TILE_CONTENT_TYPE_SHORTS", "contentId": "s1", "metadata": { "tileMetadataRenderer": {} } })).is_none());
+        // a continuation page has no shelves: all of it is the latest
+        let (relevant, latest, shorts) = subscription_shelves(&json!({ "continuationContents": { "items": [tile("x"), tile("y")] } }));
+        assert!(relevant.is_empty() && shorts.is_empty());
+        assert_eq!(ids(&latest), ["x", "y"]);
     }
 
     #[test]
